@@ -172,6 +172,9 @@ setup_host_state:
     mov rbx, rdx
     vmwrite rax, rbx
 
+    ;                      it is going to get delete after I finish the fist test and see everything working 
+    ;-------------------------------------------------------------------------------------------------------------------------
+
     mov rax, VMCS_HOST_TR_BASE
     mov rbx, 0x0000B100                             ; TSS_BASE_ADDRESS (From Memory Map)
     vmwrite rax, rbx
@@ -181,31 +184,25 @@ setup_host_state:
     mov rbx, [rsp + 2]
     mov rax, VMCS_HOST_GDTR_BASE
     vmwrite rax, rbx
-
-    sidt [rsp]
+        
+    sidt [rsp]                                      ; IDT
     mov rbx, [rsp + 2]
     mov rax, VMCS_HOST_IDTR_BASE
     vmwrite rax, rbx
     add rsp, 16
 
-    mov ecx, 0x00000175                             ; MSR_IA32_SYSENTER_ESP
-    rdmsr
-    shl rdx, 32
-    or  rdx, rax
+    ;-------------------------------------------------------------------------------------------------------------------------
+
     mov rax, VMCS_HOST_SYSENTER_ESP
-    mov rbx, rdx
+    xor ebx, ebx
     vmwrite rax, rbx
 
-    mov ecx, 0x00000176                             ; MSR_IA32_SYSENTER_EIP
-    rdmsr
-    shl rdx, 32
-    or  rdx, rax
     mov rax, VMCS_HOST_SYSENTER_EIP
-    mov rbx, rdx
+    mov rbx, Handler_Hypervisor
     vmwrite rax, rbx
 
     mov rax, VMCS_HOST_RSP
-    mov rbx, Handler_Hypervisor                     ; Hypervisor Clean Stack Top
+    mov rbx, 0x00200000                         ; Hypervisor Clean Stack Top
     vmwrite rax, rbx
 
     ; VMCS_HOST_RIP (0x6C16) -> Point to Handler-Intel.asm Entry Address on file Handler-Intel.asm
