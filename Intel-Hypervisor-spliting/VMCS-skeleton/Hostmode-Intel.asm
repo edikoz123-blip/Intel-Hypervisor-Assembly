@@ -51,8 +51,8 @@ VMCS_HOST_RIP                                   EQU 0x00006C16 ; Host RIP (Entry
 ; rax = The Field
 ; rbx = The bits into the Field
 ; rcx = counter
-; rdx = data (I dont think I need it)
-
+; rdx = data 
+;-------------------------------------------------------------------------------------------------------------------------
 setup_host_state:
 
 
