@@ -81,127 +81,64 @@ MSR_IA32_VMX_CR4_FIXED1                         EQU 0x00000489 ; Bits Allowed to
 
 
 Start_VMX_Activation:
-    ; 1. Enable Hardened Protection Bits in CR0 (PE, MP, NE, WP, PG)
+    cli
+
+    ; 1. Enable Protection & VMX Bits in CR0 & CR4
+    mov rsp, 0x200000
     mov rax, cr0
     or  rax, (CR0_PE_BIT | CR0_MP_BIT | CR0_NE_BIT | CR0_WP_BIT | CR0_PG_BIT)
     mov cr0, rax
 
-
-
-    ; 2. Enable Hardened Protection & VMX Bits in CR4 (PAE, PGE, FXSR, XMM, VMXE, SMEP, SMAP, CET)
     mov rax, cr4
-    or  rax, (CR4_PAE_BIT | CR4_PGE_BIT | CR4_OSFXSR_BIT | CR4_OSXMMEXCPT_BIT | CR4_VMXE_BIT | CR4_SMEP_BIT | CR4_SMAP_BIT | CR4_CET_BIT)   ; we not opening for now FRED
+    or  rax, (CR4_PAE_BIT | CR4_PGE_BIT | CR4_OSFXSR_BIT | CR4_OSXMMEXCPT_BIT | CR4_VMXE_BIT | CR4_SMEP_BIT | CR4_SMAP_BIT | CR4_CET_BIT)
     mov cr4, rax
 
-
-
-    ; 3. Unlock & Enable VMX Outside SMX in IA32_FEATURE_CONTROL
-    mov ecx, MSR_IA32_FEATURE_CONTROL
-    rdmsr                                           ; EAX = Low 32-bits of MSR
-    test eax, FEATURE_CONTROL_LOCK_BIT
-    jnz .Verify_VMX_Lock                            ; Already locked by firmware -> Check if VMXON is allowed
-
-    or  eax, (FEATURE_CONTROL_LOCK_BIT | FEATURE_CONTROL_VMXON_OUTSIDE_SMX)
-    wrmsr                                           ; Enable VMXON and lock MSR
-    jmp .Zero_VMX_Regions
-
-.Verify_VMX_Lock:
-    test eax, FEATURE_CONTROL_VMXON_OUTSIDE_SMX
-    jz  .VMX_Init_Failed                            ; Firmware explicitly disabled VT-x -> Halt
-
-
-
-    ; 4. Zero-Out 4KB VMXON (0x8000) & Active VMCS (0x9000) Regions
-.Zero_VMX_Regions:
+    ; 2. Zero-Out 4KB VMXON & VMCS Regions
     cld
     xor eax, eax
     mov rdi, VMXON_REGION_BASE_ADDRESS
-    mov rcx, 512                                    ; 512 QWORDs = 4096 Bytes
+    mov rcx, 512
     rep stosq
 
     mov rdi, VMCS_REGION_BASE_ADDRESS
-    mov rcx, 512                                    ; 512 QWORDs = 4096 Bytes
+    mov rcx, 512
     rep stosq
 
+    ; 3. Ensure IA32_FEATURE_CONTROL is Enabled & Locked (Skip WRMSR only if already locked to avoid #GP)
+    mov ecx, MSR_IA32_FEATURE_CONTROL
+    rdmsr
+    test eax, FEATURE_CONTROL_LOCK_BIT
+    jnz .Read_Revision_ID                           ; Already locked by BIOS/QEMU -> Safe to proceed
+    ; if you not going to do this you going to get #GP and Triple Fault unless the BIOS not write on it
+    or  eax, (FEATURE_CONTROL_LOCK_BIT | FEATURE_CONTROL_VMXON_OUTSIDE_SMX)
+    wrmsr                                           ; Not locked yet -> Enable VMXON and lock MSR
 
-
-    ; 5. Read Hardware VMCS Revision ID & Stamp Both Regions (R11 & R12)
+    ; 4. Read Revision ID & Stamp Regions (R11 & R12)
+    .Read_Revision_ID:
     mov ecx, MSR_IA32_VMX_BASIC
     rdmsr
-    and eax, VMX_BASIC_REVISION_MASK                ; Keep only Bits 30:0 (31-Bit Revision ID)
+    and eax, VMX_BASIC_REVISION_MASK
 
     mov r11, VMXON_REGION_BASE_ADDRESS
-    mov [r11 + VMX_REGION_REVISION_ID_OFFSET], eax  ; Stamp VMXON Region (0x8000)
+    mov [r11 + VMX_REGION_REVISION_ID_OFFSET], eax
 
     mov r12, VMCS_REGION_BASE_ADDRESS
-    mov [r12 + VMX_REGION_REVISION_ID_OFFSET], eax  ; Stamp Guest VMCS Region (0x9000)
+    mov [r12 + VMX_REGION_REVISION_ID_OFFSET], eax
 
+    ; 5. Execute VMXON -> VMCLEAR -> VMPTRLD 
+    push r11                                        ; Push 0x00008000 onto stack ([rsp] points to it)
+    vmxon [rsp]                                     ; CPU reads 0x00008000 directly from stack
+    add rsp, 8                                      ; Clean stack
 
+    push r12                                        ; Push 0x00009000 onto stack ([rsp] points to it)
+    vmclear [rsp]                                   ; CPU reads 0x00009000 directly from stack
+    vmptrld [rsp]                                   ; CPU loads 0x00009000 as active VMCS
+    add rsp, 8                                      ; Clean stack
 
-    ; 6. Execute VMXON -> VMCLEAR -> VMPTRLD
-    mov [VMXON_PHYS_PTR], r11
-    mov [VMCS_PHYS_PTR],  r12
-
-    vmxon [VMXON_PHYS_PTR]
-    jc  Start_VMX_Activation                            ; CF=1 -> VMXON failed
-
-    vmclear [VMCS_PHYS_PTR]
-    jc  Start_VMX_Activation                            ; CF=1 -> VMCLEAR failed
-
-    vmptrld [VMCS_PHYS_PTR]
-    jc  Start_VMX_Activation                            ; CF=1 -> VMPTRLD failed (VMCS not active)
-
-    jmp .VMX_Ready_For_VMWRITE
-
-
-
-
-
-.VMX_Ready_For_VMWRITE:
-    ; Success! Active VMCS is now loaded in CPU.
-    ; Next step: Populate minimal VMCS fields (Controls, Host State, Guest State) -> VMLAUNCH!
-
-; ------------------------------------------------------------------------------
-; 64-Bit Memory Operands for VMX Instructions (Must be 8-Byte Aligned)
-; ------------------------------------------------------------------------------
-align 8
-VMXON_PHYS_PTR:     dq 0
-VMCS_PHYS_PTR:      dq 0
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
+    ; 6. Clean Stack Footprint Below 0x200000 (Wipes Pushed Physical Pointers)
+    cld
+    xor eax, eax
+    mov edi, 0x1FFF00                               ; Start 256 bytes below Stack Top (0x200000)
+    mov ecx, 50                                     ; 32 QWORDs = 256 Bytes (0x1FFF00 -> 0x1FFFFF)
+    rep stosq
 
