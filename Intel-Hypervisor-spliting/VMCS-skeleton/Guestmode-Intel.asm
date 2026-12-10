@@ -1,28 +1,6 @@
-[bits 64]
 ; ==============================================================================
 ; GUEST-STATE AREA VMCS FIELD ENCODINGS (Guestmode-Intel.asm)
 ; ==============================================================================
-
-;-------------------------------------------------------------------------------------------------------------------------
-;           System Physical Memory Map (4KB Aligned Bare-Metal Layout)
-;-------------------------------------------------------------------------------------------------------------------------
-;Memory Structure:
-MEM_HYPERVISOR_CODE_BASE                        EQU 0x00005000 ; 12KB: Hypervisor Core Code ([org 0x5000])
-MEM_VMXON_REGION_BASE                           EQU 0x00008000 ; 4KB:  VMXON Hardware Control Region
-MEM_VMCS_REGION_BASE                            EQU 0x00009000 ; 4KB:  Active Guest VMCS Region
-MEM_VMCS_SHADOW_BASE                            EQU 0x0000A000 ; 4KB:  Shadow VMCS Region (Nested VMX)
-MEM_GDT_TSS_BASE                                EQU 0x0000B000 ; 4KB:  Host GDT, TSS & Descriptor Pointers
-MEM_IDT_FRED_BASE                               EQU 0x0000C000 ; 4KB:  Host IDT / FRED Event Delivery Page
-MEM_MSR_BITMAP_BASE                             EQU 0x0000D000 ; 4KB:  MSR Permission Bitmap (Read/Write Traps)
-MEM_IO_BITMAP_A_BASE                            EQU 0x0000E000 ; 4KB:  I/O Port Bitmap A (Ports 0x0000 - 0x7FFF)
-MEM_IO_BITMAP_B_BASE                            EQU 0x0000F000 ; 4KB:  I/O Port Bitmap B (Ports 0x8000 - 0xFFFF)
-MEM_EPT_TABLES_BASE                             EQU 0x00011000 ; 60KB: EPT PML4, PDPT, and 10x PD Array
-MEM_GPT_TABLES_BASE                             EQU 0x00021000 ; 20KB: Guest Page Tables (PML4, PDPT, PD, PT)
-MEM_IOMMU_APIC_BASE                             EQU 0x00095000 ; 20KB: VT-d Root/Context + Virtual-APIC Page
-;-------------------------------------------------------------------------------------------------------------------------
-; Unified Architecture File — Consolidated into modular blocks for maximum clarity, strict alignment, and easy navigation.
-; Enjoy exploring the codebase — built to be as clean and resilient as possible.
-; ------------------------------------------------------------------------------------------------------------------------
 
 ; ------------------------------------------------------------------------------
 ; 1. 16-Bit Guest-State Fields (Selectors & Interrupt Status)
