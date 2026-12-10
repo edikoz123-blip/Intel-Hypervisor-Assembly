@@ -83,9 +83,9 @@ Start_VMX_Activation:
     cli
 
     ; 1. Enable Protection & VMX Bits in CR0 & CR4
-    mov rsp, 0x200000
+    mov rsp, 0x100000
     mov rax, cr0
-    or  rax, (CR0_PE_BIT | CR0_MP_BIT | CR0_NE_BIT | CR0_WP_BIT | CR0_PG_BIT)
+    or  eax, (CR0_PE_BIT | CR0_MP_BIT | CR0_NE_BIT | CR0_WP_BIT | CR0_PG_BIT)
     mov cr0, rax
 
     mov rax, cr4
@@ -124,22 +124,13 @@ Start_VMX_Activation:
     mov r12, VMCS_REGION_BASE_ADDRESS
     mov [r12 + VMX_REGION_REVISION_ID_OFFSET], eax
 
-    ; 5. Execute VMXON -> VMCLEAR -> VMPTRLD 
-    push r11                                        ; Push 0x00008000 onto stack ([rsp] points to it)
-    vmxon [rsp]                                     ; CPU reads 0x00008000 directly from stack
-    add rsp, 8                                      ; Clean stack
+    ; 5. Execute VMXON -> VMCLEAR -> VMPTRLD (Zero Stack Usage)
+    mov qword [abs 0x7FF0], VMXON_REGION_BASE_ADDRESS
+    vmxon qword [abs 0x7FF0]
 
-    push r12                                        ; Push 0x00009000 onto stack ([rsp] points to it)
-    vmclear [rsp]                                   ; CPU reads 0x00009000 directly from stack
-    vmptrld [rsp]                                   ; CPU loads 0x00009000 as active VMCS
-    add rsp, 8                                      ; Clean stack
-
-    ; 6. Clean Stack Footprint Below 0x200000 (Wipes Pushed Physical Pointers)
-    cld
-    xor eax, eax
-    mov edi, 0x1FFF00                               ; Start 256 bytes below Stack Top (0x200000)
-    mov ecx, 50                                     ; 32 QWORDs = 256 Bytes (0x1FFF00 -> 0x1FFFFF)
-    rep stosq
+    mov qword [abs 0x7FF8], VMCS_REGION_BASE_ADDRESS
+    vmclear qword [abs 0x7FF8]
+    vmptrld qword [abs 0x7FF8]
 
 
 
@@ -302,24 +293,19 @@ setup_host_state:
     mov rbx, rdx
     vmwrite rax, rbx
 
-    ;                      it is going to get delete after I finish the fist test and see everything working 
+    ;                      it is going to get delete after I finish the first test and see everything working 
     ;-------------------------------------------------------------------------------------------------------------------------
-
     mov rax, VMCS_HOST_TR_BASE
-    mov rbx, 0x0000B100                             ; TSS_BASE_ADDRESS (From Memory Map)
+    mov rbx, 0x000000000000B100                     ; TSS_BASE_ADDRESS (Canonical 64-bit)
     vmwrite rax, rbx
 
-    sub rsp, 16
-    sgdt [rsp]
-    mov rbx, [rsp + 2]
     mov rax, VMCS_HOST_GDTR_BASE
+    mov rbx, 0x000000000000B000                     ; MEM_GDT_TSS_BASE (Canonical 64-bit)
     vmwrite rax, rbx
-        
-    sidt [rsp]                                      ; IDT
-    mov rbx, [rsp + 2]
+
     mov rax, VMCS_HOST_IDTR_BASE
+    mov rbx, 0x000000000000C000                     ; MEM_IDT_FRED_BASE (Canonical 64-bit)
     vmwrite rax, rbx
-    add rsp, 16
 
     ;-------------------------------------------------------------------------------------------------------------------------
 
