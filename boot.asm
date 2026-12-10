@@ -1,196 +1,173 @@
 ; ==============================================================================
-;          MASTER BARE-METAL TYPE-1 HYPERVISOR BOOTLOADER ARCHITECTURE
+;        STERILE BARE-METAL TYPE-1 HYPERVISOR BOOTLOADER (PURE FLAT ASM)
 ; ==============================================================================
-; Standardized 512-Byte MBR. Optimized alignment for Intel Real Silicon & QEMU.
-; Enforces sterile paging zones and prepares stable entry to 64-Bit Long Mode.
+; Tailored 100% to System Physical Memory Map:
+; - Hypervisor Payload Loaded & Entered at 0x00005000 ([org 0x5000])
+; - Temporary Boot Page Tables placed cleanly at 0x30000 - 0x35FFF (Zero Overlap)
 ; ==============================================================================
 
-[bits 16]               
+[bits 16]
 [org 0x7C00]
 
-boot_start: 
-    cli                                 ; Disable all interrupts during early bootstrap
-    xor ax, ax                          ; Establish sterile segment layout base
+; ------------------------------------------------------------------------------
+; HARDCODED STERILE MEMORY MAP (ZERO COLLISION WITH HYPERVISOR MAP)
+; ------------------------------------------------------------------------------
+HYP_LOAD_SEG        EQU 0x0500      ; Segment 0x0500 -> Physical 0x00005000
+HYP_ENTRY_ADDR      EQU 0x00005000  ; Matches MEM_HYPERVISOR_CODE_BASE
+HYP_SECTORS         EQU 8           ; Load 24 Sectors (12KB: 0x5000 - 0x7FFF)
+
+PML4_BASE           EQU 0x30000     ; 4KB - Root PML4
+PDPT_BASE           EQU 0x31000     ; 4KB - PDPT
+PD_LOW_BASE         EQU 0x32000     ; 4KB - PD (0 - 1GB)
+PT_LOW_BASE         EQU 0x33000     ; 4KB - PT (Maps 0x000000 - 0x1FFFFF)
+PT_IOMMU_BASE       EQU 0x34000     ; 4KB - PT (Maps 0xFED00000 VT-d)
+PD_IOMMU_BASE       EQU 0x35000     ; 4KB - PD (3GB - 4GB)
+
+; ==============================================================================
+; STAGE 1: 16-BIT REAL MODE BOOTSTRAP
+; ==============================================================================
+start_16:
+    cli
+    cld
+    xor ax, ax
+    mov ds, ax
+    mov es, ax
+    mov fs, ax
+    mov gs, ax
     mov ss, ax
-    mov ds, ax 
-    mov gs, ax 
-    mov fs, ax 
-    mov sp, 0x7C00                      ; Baseline stack setup below bootloader zone
+    mov sp, 0x7C00                  ; Temporary BIOS INT 13h stack below MBR
 
-    ; Clear low memory buffer zone for early parameters (0x4000)
-    mov di, 0x4000            
-    mov cx, 256                
-    xor al, al                  
-    rep stosb      
-
-load_kernel:                    
-    mov ax, 0x0600                      ; Target segment address: 0x0600 * 16 = 0x6000
+    ; Load 12KB Hypervisor Core directly to Physical 0x00005000
+    mov ax, HYP_LOAD_SEG
     mov es, ax
-    xor bx, bx                          ; Offset = 0 (Destination physical RAM: 0x6000)
+    xor bx, bx
+    mov ah, 0x02                    ; BIOS Read Sectors
+    mov al, HYP_SECTORS             ; 24 Sectors (12KB: 0x5000 - 0x7FFF)
+    mov ch, 0                       ; Cylinder 0
+    mov dh, 0                       ; Head 0
+    mov cl, 2                       ; Sector 2
+    int 0x13
 
-    ; Load exactly 127 sectors from disk (approx 63.5KB capacity for Hypervisor Core)
-    mov ah, 0x02                        ; Command: Read Sectors
-    mov al, 127                         ; Read 127 continuous sectors into 0x6000
-    mov ch, 0                           ; Cylinder 0
-    mov dh, 0                           ; Head 0
-    mov cl, 2                           ; Sector 2 (Sector 1 is this MBR)
-    int 0x13                    
-
-    xor ax, ax                          ; Reset ES selector back to sterile zero context
+    xor ax, ax
     mov es, ax
 
-    lgdt [gdt_descriptor]               ; Load 32-bit transition descriptor framework
+    ; Enable Fast A20 Gate
+    in  al, 0x92
+    or  al, 0x02
+    out 0x92, al
 
-    ; Enter Protected Mode (Activate PE Bit in CR0)
+    ; Load GDT and switch to 32-Bit Protected Mode
+    lgdt [gdtr]
     mov eax, cr0
-    or  eax, 1                    
-    mov cr0, eax 
-
-    jmp 0x08:boot_middle                ; Flush prefetch queue and jump to 32-bit Code Segment
+    or  eax, 0x01
+    mov cr0, eax
+    jmp 0x08:start_32
 
 ; ==============================================================================
-; 32-BIT PROTECTED MODE PHASE
+; STAGE 2: 32-BIT PROTECTED MODE & STERILE 4KB PAGING
 ; ==============================================================================
-[bits 32]               
-boot_middle:
-    mov ax, 0x10                        ; Selector 0x10 points to gdt_data_32
+[bits 32]
+start_32:
+    mov ax, 0x10
     mov ds, ax
     mov es, ax
     mov ss, ax
+    xor ax, ax
+    mov fs, ax
+    mov gs, ax
 
-    ; Force dynamic hardware A20 Gate activation via Fast A20 port
-    in  al, 0x92                    
-    or  al, 2           
-    out 0x92, al
-
-    ; Clear full operational page table block footprint (0x1000 to 0x4000)
-    ; Ensures zero collision with the loaded hypervisor payload at 0x6000
-    mov edi, 0x1000         
-    mov ecx, 3072                       ; Zero out exactly 12KB of sequential RAM memory
+    ; Zero out Boot Page Table zones (0x30000 to 0x36000 = 24KB = 6144 DWORDs)
+    mov edi, PML4_BASE
+    mov ecx, 6144
     xor eax, eax
     rep stosd
 
-setup_identity_paging:
-    ; -------------------------------------------------------------------------
-    ; 1. Map the root architectural layers for Base Memory (PML4 -> PDPT -> PD)
-    ; Attributes: Present (Bit 0) + Read/Write (Bit 1) = 0x03
-    ; -------------------------------------------------------------------------
-    mov dword [0x1000], 0x00002003      ; PML4 (0x1000) points to PDPT at 0x2000
-    mov dword [0x1004], 0x00000000     
-    
-    mov dword [0x2000], 0x00003003      ; PDPT (0x2000) entry 0 points to PD at 0x3000 (0-1GB)
-    mov dword [0x2004], 0x00000000
-    
-    mov dword [0x3000], 0x00004003      ; PD (0x3000) entry 0 points to Page Table Array at 0x4000
-    mov dword [0x3004], 0x00000000
+    ; Link PML4 -> PDPT -> PD_LOW -> PT_LOW (Present + R/W = 0x03)
+    mov dword [PML4_BASE],   PDPT_BASE   | 0x03
+    mov dword [PDPT_BASE],   PD_LOW_BASE | 0x03
+    mov dword [PD_LOW_BASE], PT_LOW_BASE | 0x03
 
-    ; -------------------------------------------------------------------------
-    ; 2. Execute loop mapping cycle for continuous 4KB frames inside Page Table
-    ; -------------------------------------------------------------------------
-    mov edx, 0x4000                     ; EDX = Write pointer inside Page Table Array
-    mov eax, 0x00000003                 ; EAX = Physical RAM base address (0x0 + flags)
-    mov ecx, 50                         ; Map exactly 50 continuous pages (80KB isolation block)
-
-loop_Start_Mapping:
-    mov dword [edx], eax                ; Write lower 32 bits (Base RAM address + privilege flags)
-    mov dword [edx + 4], 0              ; Clear upper 32 bits (Enforces disabled NX policy)
-    
-    add edx, 8                          ; Shift array pointer to next QWORD entry slot
-    add eax, 0x1000                     ; Stride next target frame address by exactly 4KB
-    
-    dec ecx                             
-    jnz loop_Start_Mapping             
-
-    ; -------------------------------------------------------------------------
-    ; 3. Dedicated 4KB Page Table Array for the IOMMU range (Sterile & Continuous)
-    ; -------------------------------------------------------------------------
-    ; Connect PDPT entry 3 (3GB-4GB range) to a clean, new Page Directory at 0x6000
-    mov dword [0x2018], 0x00006003      ; PDPT Entry 3 points to new PD at 0x6000
-    mov dword [0x201C], 0x00000000
-
-    ; Connect PD entry 502 to our clean Page Table at 0x5000
-    ; 0xFED00000 / 2MB = 2038. Inside this PD, 2038 - 1536 = Entry 502
-    mov dword [0x6000 + (502 * 8)], 0x00005003 
-    mov dword [0x6004 + (502 * 8)], 0x00000000
-
-    ; Now, populate the PT at 0x5000 to map a continuous block of 4KB pages
-    ; Starting from the exact physical base of the IOMMU range
-    mov edx, 0x5000                     ; Point to the base of our Page Table
-    mov eax, 0xFED00013                 ; Base Physical Address (with Present + R/W + PCD flags)
-    mov ecx, 512                        ; Map the entire 2MB block in 4KB frames to be fully safe
-
-.loop_vtd_pt_mapping:
-    mov dword [edx], eax                ; Write lower 32 bits
-    mov dword [edx + 4], 0              ; Clear upper 32 bits (Disable NX)
-    add edx, 8                          ; Next QWORD entry slot
-    add eax, 0x1000                     ; Stride next physical frame by 4KB
+    ; Map First 2MB (512 x 4KB Pages: 0x000000 - 0x1FFFFF)
+    mov edi, PT_LOW_BASE
+    mov eax, 0x00000003             ; Physical 0x0 + Present + R/W
+    mov ecx, 512
+.map_low_4k:
+    mov [edi], eax
+    add edi, 8
+    add eax, 0x1000
     dec ecx
-    jnz .loop_vtd_pt_mapping
+    jnz .map_low_4k
 
+    ; Map VT-d IOMMU Region (0xFED00000) in strict 4KB pages
+    mov dword [PDPT_BASE + (3 * 8)],     PD_IOMMU_BASE | 0x03
+    mov dword [PD_IOMMU_BASE + (502 * 8)], PT_IOMMU_BASE | 0x03
 
-switch_to_long_mode:
-    mov eax, 0x1000                     ; Point CR3 directly to the PML4 page table root
-    mov cr3, eax                
+    mov edi, PT_IOMMU_BASE
+    mov eax, 0xFED00013             ; Physical 0xFED00000 + Present + R/W + PCD
+    mov ecx, 512
+.map_iommu_4k:
+    mov [edi], eax
+    add edi, 8
+    add eax, 0x1000
+    dec ecx
+    jnz .map_iommu_4k
+
+    ; Activate 64-Bit Long Mode (CR3 -> PAE -> EFER.LME -> CR0.PG)
+    mov eax, PML4_BASE
+    mov cr3, eax
 
     mov eax, cr4
-    or  eax, 1 << 5                     ; Activate Physical Address Extension (PAE Bit)
+    or  eax, (1 << 5)               ; CR4.PAE
     mov cr4, eax
 
-    mov ecx, 0xc0000080                 ; Target MSR: IA32_EFER
+    mov ecx, 0xC0000080             ; IA32_EFER
     rdmsr
-    or  eax, 1 << 8                     ; Assert Long Mode Enable (LME Bit)
+    or  eax, (1 << 8)               ; EFER.LME
     wrmsr
 
     mov eax, cr0
-    or  eax, 1 << 31                    ; Engage Paging Subsystem (PG Bit)
+    or  eax, (1 << 31)              ; CR0.PG
     mov cr0, eax
 
-    jmp 0x18:init_lm                    ; Long jump into pure 64-bit Long Mode Segment
+    jmp 0x18:start_64
 
 ; ==============================================================================
-; 64-BIT LONG MODE INITIALIZATION BRIDGE
+; STAGE 3: 64-BIT LONG MODE HANDOFF (ZERO STACK / ZERO NOISE)
 ; ==============================================================================
 [bits 64]
-init_lm:
-    xor rax, rax                        ; Dissolve and serialize unprotected legacy selectors
+start_64:
+    xor eax, eax
     mov ds, ax
     mov es, ax
     mov ss, ax
     mov fs, ax
     mov gs, ax
 
-    mov rsp, 0x001FFFF0                 ; Secure High temporary stack assignment footprint
-    mov rbp, rsp                
+    xor rsp, rsp                    ; Hardware guard: Zero stack pointer
+    xor rbp, rbp
+    xor rbx, rbx
+    xor rcx, rcx
+    xor rdx, rdx
+    xor rsi, rsi
+    xor rdi, rdi
 
-    ; Handover control seamlessly to hypervisor setup block at 0x6000
-    mov rax, 0x0000000000006000         ; Location of the first active 64-bit sector payload
-    jmp rax                             
+    mov rax, HYP_ENTRY_ADDR         ; Jump cleanly to 0x00005000 ([org 0x5000])
+    jmp rax
 
 ; ==============================================================================
-; BOOTLOADER TRANSITION DESCRIPTOR TABLE (GDT - INITIAL TRANSITION ONLY)
+; MINIMAL GDT (32-BIT TRANSITION + 64-BIT CODE)
 ; ==============================================================================
-align 8                         
-gdt_start:
-    dq 0x0000000000000000               ; Entry 0: Base Null Descriptor
-
-gdt_code_32:                    
-    dw 0xffff, 0x0000     
-    db 0x00, 0x9a, 0xcf, 0x00           ; Entry 1: 32-Bit Protected Mode Code Selector (0x08)
-
-gdt_data_32:                    
-    dw 0xffff, 0x0000     
-    db 0x00, 0x92, 0xcf, 0x00           ; Entry 2: 32-Bit Protected Mode Data Selector (0x10)
-
-gdt_code_64:                    
-    dw 0x0000, 0x0000
-    db 0x00, 0x98, 0x20, 0x00           ; Entry 3: Pure 64-Bit Long Mode Code Selector (0x18) [Clean L-Bit Only]
+align 8
+gdt:
+    dq 0x0000000000000000           ; 0x00: Null
+    dq 0x00CF9A000000FFFF           ; 0x08: 32-Bit Code
+    dq 0x00CF92000000FFFF           ; 0x10: 32-Bit Data
+    dq 0x0020980000000000           ; 0x18: 64-Bit Code (L-Bit only)
 gdt_end:
 
-align 8                         
-gdt_descriptor:
-    dw gdt_end - gdt_start - 1          ; GDT Size tracking limit metric
-    dd gdt_start                        ; Static 32-Bit Address base pointer for transition
+gdtr:
+    dw gdt_end - gdt - 1
+    dd gdt
 
-; MBR Architecture Padding Constraint
-times 510-($-$$) db 0
+times 510 - ($ - $$) db 0
 dw 0xAA55
