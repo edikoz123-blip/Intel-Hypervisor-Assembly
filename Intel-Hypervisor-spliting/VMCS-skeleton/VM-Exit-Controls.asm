@@ -1,4 +1,3 @@
-[bits 64]
 ; ==============================================================================
 ; 3. VM-EXIT CONTROLS (Host Transition & MSR Save/Load) (VM-Exit-Controls.asm)
 ; Ordered Strictly by Field Width: 32-Bit -> 64-Bit
