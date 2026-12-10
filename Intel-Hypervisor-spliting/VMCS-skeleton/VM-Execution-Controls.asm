@@ -1,4 +1,3 @@
-[bits 64]
 ; ==============================================================================
 ; VM-EXECUTION CONTROL FIELDS & BITMASKS (VM-Execution-Controls.asm)
 ; Ordered Strictly by Field Width: 16-Bit -> 32-Bit -> 64-Bit -> Natural-Width
@@ -224,9 +223,4 @@ setup_vmexec_controls:
 
 
 
-
-
-
-
-
-
+    
