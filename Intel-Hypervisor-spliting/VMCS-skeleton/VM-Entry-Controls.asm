@@ -1,4 +1,3 @@
-[bits 64]
 ; ==============================================================================
 ; VM-ENTRY CONTROL FIELDS & BITMASKS (VM-Entry-Controls.asm)
 ; Ordered Strictly by Field Width: 32-Bit -> 64-Bit
