@@ -1,7 +1,7 @@
 [bits 64]
 [org 0x5000]  ;that document is the first so he the only one who have it! (for now Im going to put also MSR document)
 ;-------------------------------------------------------------------------------------------------------------------------
-;           System Physical Memory Map (4KB Aligned Bare-Metal Layout)
+;                   System Physical Memory Map (4KB Aligned Bare-Metal Layout)
 ;-------------------------------------------------------------------------------------------------------------------------
 ;Memory Structure:
 MEM_HYPERVISOR_CODE_BASE                        EQU 0x00005000 ; 12KB: Hypervisor Core Code ([org 0x5000])
@@ -23,7 +23,7 @@ MEM_IOMMU_APIC_BASE                             EQU 0x00095000 ; 20KB: VT-d Root
 
 
 ;-------------------------------------------------------------------------------------------------------------------------
-;           VMXON & VMCS Regions (Hypervisor Core Control Structures)
+;                   VMXON & VMCS Regions (Hypervisor Core Control Structures)
 ;-------------------------------------------------------------------------------------------------------------------------
 ;Defines + structure:
 VMXON_REGION_BASE_ADDRESS                       EQU 0x00008000 ; 4KB Aligned: VMXON Region Physical Address
@@ -79,14 +79,13 @@ MSR_IA32_VMX_CR4_FIXED1                         EQU 0x00000489 ; Bits Allowed to
 ;-------------------------------------------------------------------------------------------------------------------------
 ;The code structure:
 
-
 Start_VMX_Activation:
     cli
 
     ; 1. Enable Protection & VMX Bits in CR0 & CR4
-    mov rsp, 0x200000
+    mov rsp, 0x100000
     mov rax, cr0
-    or  rax, (CR0_PE_BIT | CR0_MP_BIT | CR0_NE_BIT | CR0_WP_BIT | CR0_PG_BIT)
+    or  eax, (CR0_PE_BIT | CR0_MP_BIT | CR0_NE_BIT | CR0_WP_BIT | CR0_PG_BIT)
     mov cr0, rax
 
     mov rax, cr4
@@ -125,20 +124,11 @@ Start_VMX_Activation:
     mov r12, VMCS_REGION_BASE_ADDRESS
     mov [r12 + VMX_REGION_REVISION_ID_OFFSET], eax
 
-    ; 5. Execute VMXON -> VMCLEAR -> VMPTRLD 
-    push r11                                        ; Push 0x00008000 onto stack ([rsp] points to it)
-    vmxon [rsp]                                     ; CPU reads 0x00008000 directly from stack
-    add rsp, 8                                      ; Clean stack
+    ; 5. Execute VMXON -> VMCLEAR -> VMPTRLD (Zero Stack Usage)
+    mov qword [abs 0x7FF0], VMXON_REGION_BASE_ADDRESS
+    vmxon qword [abs 0x7FF0]
 
-    push r12                                        ; Push 0x00009000 onto stack ([rsp] points to it)
-    vmclear [rsp]                                   ; CPU reads 0x00009000 directly from stack
-    vmptrld [rsp]                                   ; CPU loads 0x00009000 as active VMCS
-    add rsp, 8                                      ; Clean stack
-
-    ; 6. Clean Stack Footprint Below 0x200000 (Wipes Pushed Physical Pointers)
-    cld
-    xor eax, eax
-    mov edi, 0x1FFF00                               ; Start 256 bytes below Stack Top (0x200000)
-    mov ecx, 50                                     ; 32 QWORDs = 256 Bytes (0x1FFF00 -> 0x1FFFFF)
-    rep stosq
-
+    mov qword [abs 0x7FF8], VMCS_REGION_BASE_ADDRESS
+    vmclear qword [abs 0x7FF8]
+    vmptrld qword [abs 0x7FF8]
+    ;abs = absloute 
