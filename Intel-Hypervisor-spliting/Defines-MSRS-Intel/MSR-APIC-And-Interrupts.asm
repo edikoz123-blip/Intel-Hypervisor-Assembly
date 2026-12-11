@@ -1,13 +1,6 @@
-[bits 64]
-
 ; ==============================================================================
-; Intel x2APIC & TSC Deadline Timer MSR Definitions (MSR-APIC-And-Interrupts.asm)
+; Intel x2APIC, RAR & UINTR MSR Definitions (Cleaned - No TSC Duplicates)
 ; ==============================================================================
-
-; ------------------------------------------------------------------------------
-; SECTION: Local APIC Timer Extension
-; ------------------------------------------------------------------------------
-IA32_TSC_DEADLINE                       EQU 0x000006E0 ; TSC Deadline Timer Control Register (R/W) [Thread]
 
 ; ------------------------------------------------------------------------------
 ; SECTION: Intel x2APIC Architectural Interface Registers Mapped to MSRs
@@ -74,11 +67,6 @@ IA32_X2APIC_DIV_CONF                    EQU 0x0000083E ; x2APIC Divide Configura
 IA32_X2APIC_SELF_IPI                    EQU 0x0000083F ; x2APIC Self IPI Register (W/O - Write Only)
 
 ; ------------------------------------------------------------------------------
-; SECTION: Time Stamp Counter (TSC) Offset Adjustment
-; ------------------------------------------------------------------------------
-IA32_TSC_ADJUST                         EQU 0x0000003B ; Per-Logical-Processor TSC Adjust Register (R/W) [Thread]
-
-; ------------------------------------------------------------------------------
 ; SECTION: Remote Action Request (RAR) Vector & Payload MSRs
 ; ------------------------------------------------------------------------------
 MSR_RAR_CONTROL                         EQU 0x00000237 ; Dynamic Ramp Down / RAR Control Register (R/W) [Thread]
@@ -95,21 +83,4 @@ IA32_UINTR_STACKADJUST                  EQU 0x00000987 ; User Interrupt Stack Ad
 IA32_UINTR_MISC                         EQU 0x00000988 ; User-Interrupt Target-Table Size & Vector (R/W) [Thread]
 IA32_UINTR_PD                           EQU 0x00000989 ; User Interrupt Posted Interrupt Descriptor (R/W) [Thread]
 IA32_UINTR_TT                           EQU 0x0000098A ; User-Interrupt Target Table Base Address (R/W) [Thread]
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
+; ==============================================================================
