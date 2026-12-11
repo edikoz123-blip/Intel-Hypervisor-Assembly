@@ -98,10 +98,7 @@ SPEC_CTRL_MAX_SPEED_ZERO        EQU 0x00000000  ; Disable Speculative Throttling
 IA32_MPERF                      EQU 0x000000E7  ; [32-Bit PM: YES] Maximum Performance Clock Counter (R/W)
 IA32_APERF                      EQU 0x000000E8  ; [32-Bit PM: YES] Actual Performance Clock Counter (R/W)
 IA32_RTIT_CTL                   EQU 0x00000570  ; [32-Bit PM: YES*] Intel Processor Trace Control (Trap in Bitmap)
-
-
 ; ==============================================================================
-
 
 ;												The code
 ;-----------------------------------------------------------------------------------------------------------
@@ -539,13 +536,4 @@ XCR0_AVX512_FULL_MASK           EQU (XCR0_AVX2_FULL_MASK | XCR0_AVX512_OPMASK | 
 
 
     
-
-
-
-
-
-
-
-
-
 
