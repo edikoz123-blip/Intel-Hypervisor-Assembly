@@ -70,8 +70,56 @@ POSTED_INTERRUPT_DESC_ADDRESS                   EQU (MEM_IOMMU_APIC_BASE + 0x400
 ; Enjoy exploring the codebase — built to be as clean and resilient as possible.
 ;------------------------------------------------------------------------------------------------------------------------
 
+;Check them after you finish the MSRS (they are more important)
 
+; ==============================================================================
+;        EXTENDED INTERRUPT, FRED, TIMING & SYSTEM CONTROL MSRS (EQU)
+; ==============================================================================
 
+; ------------------------------------------------------------------------------
+; 1. INTEL FRED (Flexible Return & Event Delivery - Zero-IDT Ring 0 Interrupts)
+;    * Replaces legacy IDT/IRET with ultra-fast MSR-based ring transitions
+; ------------------------------------------------------------------------------
+IA32_FRED_RSP0                          EQU 0x000001CC ; [32-Bit PM: NO]  [R/W] Ring 0 Stack Pointer (Level 0)
+IA32_FRED_RSP1                          EQU 0x000001CD ; [32-Bit PM: NO]  [R/W] Ring 0 Stack Pointer (Level 1)
+IA32_FRED_RSP2                          EQU 0x000001CE ; [32-Bit PM: NO]  [R/W] Ring 0 Stack Pointer (Level 2)
+IA32_FRED_RSP3                          EQU 0x000001CF ; [32-Bit PM: NO]  [R/W] Ring 0 Stack Pointer (Level 3 / NMI)
+IA32_FRED_STKLVLS                       EQU 0x000001D0 ; [32-Bit PM: NO]  [R/W] Exception Stack Level Mapping
+IA32_FRED_SSP1                          EQU 0x000001D1 ; [32-Bit PM: NO]  [R/W] Shadow Stack Pointer (Level 1)
+IA32_FRED_SSP2                          EQU 0x000001D2 ; [32-Bit PM: NO]  [R/W] Shadow Stack Pointer (Level 2)
+IA32_FRED_SSP3                          EQU 0x000001D3 ; [32-Bit PM: NO]  [R/W] Shadow Stack Pointer (Level 3)
+IA32_FRED_CONFIG                        EQU 0x000001D4 ; [32-Bit PM: NO]  [R/W] FRED Entrypoint RIP & Config
+
+; ------------------------------------------------------------------------------
+; 2. REMAINING X2APIC PERFORMANCE & THERMAL LVT VECTORS
+;    * Essential to mask thermal/PMC interrupts so they never stall your core
+; ------------------------------------------------------------------------------
+IA32_X2APIC_VERSION                     EQU 0x00000803 ; [32-Bit PM: YES] [R/O] x2APIC Version & Max LVT Entries
+IA32_X2APIC_PPR                         EQU 0x0000080A ; [32-Bit PM: YES] [R/O] Processor Priority Register
+IA32_X2APIC_LDR                         EQU 0x0000080D ; [32-Bit PM: YES] [R/O] Logical Destination Register
+IA32_X2APIC_LVT_CMCI                    EQU 0x0000082F ; [32-Bit PM: YES] [R/W] LVT Corrected Machine Check IRQ
+IA32_X2APIC_LVT_THERMAL                 EQU 0x00000833 ; [32-Bit PM: YES] [R/W] LVT Thermal Sensor IRQ (Mask it!)
+IA32_X2APIC_LVT_PMI                     EQU 0x00000834 ; [32-Bit PM: YES] [R/W] LVT Performance Monitor IRQ (Mask it!)
+
+; ------------------------------------------------------------------------------
+; 3. HARDWARE CET (Control-Flow Enforcement: Shadow Stack + IBT)
+;    * Hard-locks return addresses and indirect jumps/calls in silicon
+; ------------------------------------------------------------------------------
+IA32_U_CET                              EQU 0x000006A0 ; [32-Bit PM: YES*] [R/W] User Mode CET Controls
+IA32_S_CET                              EQU 0x000006A2 ; [32-Bit PM: YES*] [R/W] Supervisor (Ring 0) CET Controls
+IA32_PL0_SSP                            EQU 0x000006A4 ; [32-Bit PM: YES*] [R/W] Ring 0 Shadow Stack Pointer
+IA32_INTERRUPT_SSP_TABLE_ADDR           EQU 0x000006A8 ; [32-Bit PM: NO]   [R/W] IST Shadow Stack Table Base
+
+; ------------------------------------------------------------------------------
+; 4. DIRECT FAST SYSTEM CALL PIPELINES (ZERO-INTERRUPT RING TRANSITIONS)
+; ------------------------------------------------------------------------------
+MSR_IA32_SYSENTER_CS                    EQU 0x00000174 ; [32-Bit PM: YES] [R/W] Fast SYSENTER Ring 0 CS
+MSR_IA32_SYSENTER_ESP                   EQU 0x00000175 ; [32-Bit PM: YES] [R/W] Fast SYSENTER Ring 0 Stack
+MSR_IA32_SYSENTER_EIP                   EQU 0x00000176 ; [32-Bit PM: YES] [R/W] Fast SYSENTER Ring 0 Entry
+MSR_IA32_STAR                           EQU 0xC0000081 ; [32-Bit PM: NO]  [R/W] 64-Bit SYSCALL/SYSRET Selectors
+MSR_IA32_LSTAR                          EQU 0xC0000082 ; [32-Bit PM: NO]  [R/W] 64-Bit SYSCALL Target Entry RIP
+MSR_IA32_FMASK                          EQU 0xC0000084 ; [32-Bit PM: NO]  [R/W] 64-Bit SYSCALL RFLAGS Mask
+; ==============================================================================
 
 
 
@@ -139,18 +187,33 @@ MSR_TRAP_PASSTHROUGH_BIT                        EQU 0          ; Bit = 0: Allow 
 
 
 ;-------------------------------------------------------------------------------------------------------------------------
-;						  CET (Control-Flow Enforcement Technology - Shadow Stack & IBT)
+;                          CET (Control-Flow Enforcement Technology - Shadow Stack & IBT)
 ;-------------------------------------------------------------------------------------------------------------------------
-;Defines + structure:
-MSR_IA32_S_CET                                  EQU 0x000006A2 ; Host Supervisor CET Control MSR
+; Architectural MSRs (User, Supervisor & Privilege Level Shadow Stack Pointers):
+MSR_IA32_U_CET                                  EQU 0x000006A0 ; User-Mode (Ring 3) CET Control MSR
+MSR_IA32_S_CET                                  EQU 0x000006A2 ; Supervisor (Ring 0) CET Control MSR
+MSR_IA32_PL0_SSP                                EQU 0x000006A4 ; Ring 0 Shadow Stack Pointer (Must be 8-byte aligned)
+MSR_IA32_PL1_SSP                                EQU 0x000006A5 ; Ring 1 Shadow Stack Pointer (Keep 0)
+MSR_IA32_PL2_SSP                                EQU 0x000006A6 ; Ring 2 Shadow Stack Pointer (Keep 0)
+MSR_IA32_PL3_SSP                                EQU 0x000006A7 ; Ring 3 Shadow Stack Pointer
+MSR_IA32_INTERRUPT_SSP_TABLE_ADDR               EQU 0x000006A8 ; Legacy IST SSP Table Base (0 when FRED is active)
+IA32_DEBUGCTL                           EQU 0x000001D9 ; Hardware Debug & Branch Trace Control
+IA32_INTERRUPT_SSP_TABLE_ADDR           EQU 0x000006A8 ; CET Interrupt Shadow Stack Table
+
+; VMCS Host & Guest CET State Fields:
 VMCS_HOST_IA32_S_CET                            EQU 0x00006C18 ; Host Supervisor CET Control Field
 VMCS_HOST_SSP                                   EQU 0x00006C1A ; Host Ring 0 Shadow Stack Pointer
-VMCS_HOST_INTR_SSP_TABLE_ADDR                   EQU 0x00006C1C ; Legacy IST SSP Table (0 for FRED)
+VMCS_HOST_INTR_SSP_TABLE_ADDR                   EQU 0x00006C1C ; Host Legacy IST SSP Table (0 for FRED)
 
 VMCS_GUEST_S_CET                                EQU 0x00006828 ; Guest Supervisor CET Control Register
 VMCS_GUEST_SSP                                  EQU 0x0000682A ; Guest Shadow Stack Pointer
 VMCS_GUEST_INTR_SSP_TABLE                       EQU 0x0000682C ; Guest Interrupt Shadow Stack Table Pointer
 
+; VMCS Entry/Exit Control Bits Required to Load CET State on VM-Exit & VM-Entry:
+VM_EXIT_LOAD_HOST_CET_STATE                     EQU (1 << 28)  ; VM-Exit Control Bit 28: Restore Host CET/SSP on Exit
+VM_ENTRY_LOAD_GUEST_CET_STATE                   EQU (1 << 20)  ; VM-Entry Control Bit 20: Load Guest CET/SSP on Entry
+
+; CET Control Bits (IA32_S_CET / IA32_U_CET):
 CET_SH_STK_EN                                   EQU (1 << 0)   ; Bit 0: Enable Shadow Stacks (Blocks ROP/RET Tampering)
 CET_WR_SHSTK_EN                                 EQU (1 << 1)   ; Bit 1: Enable WRSSQ (Keep 0 to Block Shadow Stack Writes)
 CET_ENDBR_EN                                    EQU (1 << 2)   ; Bit 2: Enable Indirect Branch Tracking (Enforces ENDBR64)
@@ -159,8 +222,12 @@ CET_NO_TRACK_EN                                 EQU (1 << 4)   ; Bit 4: NOTRACK 
 CET_SUPPRESS_DIS                                EQU (1 << 5)   ; Bit 5: Disable IBT Suppression on FAR Branches (Keep 0)
 CET_SUPPRESS_STATE                              EQU (1 << 10)  ; Bit 10: CPU Internal Flag - IBT Suppressed (Keep 0)
 CET_TRACKER_STATE                               EQU (1 << 11)  ; Bit 11: CPU Internal Flag - Waiting ENDBR64 (Keep 0)
-CET_STRICT_HARDENED_MASK                        EQU 0x00000005 ; Active: SH_STK_EN (Bit 0) + ENDBR_EN (Bit 2) Only
+
+; Hardened Bitmasks & Hardware Supervisor Token Flags:
+CET_STRICT_HARDENED_MASK                        EQU (CET_SH_STK_EN | CET_ENDBR_EN) ; Active: SH_STK_EN + ENDBR_EN (0x05)
+CET_SSP_BUSY_TOKEN_BIT                          EQU (1 << 0)   ; Bit 0 of Supervisor SSP Token (Must be 1 in memory)
 ;-------------------------------------------------------------------------------------------------------------------------
+
 ;The code structure:
 
 
@@ -551,6 +618,7 @@ IA32_FRED_SSP2                                  EQU 0x000001D2 ; Ring 2 Shadow S
 IA32_FRED_SSP3                                  EQU 0x000001D3 ; Ring 3 Shadow Stack Pointer (CET)
 IA32_FRED_CONFIG                                EQU 0x000001D4 ; FRED Entry Point Linear Address & Ring 3 Config
 IA32_FRED_SSP0                                  EQU 0x000001D5 ; Ring 0 Shadow Stack Pointer (Alias to IA32_PL0_SSP)
+IA32_FRED_CONFIG								EQU 0x000001D4 ; FRED Ring-0 Event Delivery Config
 
 ; --- CPUID & CR4 Activation Bitmasks ---
 CPUID_FRED_LEAF                                 EQU 0x00000007 ; CPUID Leaf 7
@@ -614,6 +682,7 @@ FRED_EVENT_TYPE_SYSCALL                         EQU 7          ; SYSCALL / SYSEN
 
 
 
+vmlaunch
 
 
 
@@ -623,5 +692,9 @@ FRED_EVENT_TYPE_SYSCALL                         EQU 7          ; SYSCALL / SYSEN
 
 
 
-
-
+; I'm going to check on them later
+; --- VMCS Segment Access Rights Constants (Intel SDM Vol. 3C) ---
+VMCS_SEG_ACCESS_CODE_64                         EQU 0x0000A09B ; Present, Ring 0, Exec/Read, L=1 (64-Bit Code), G=1
+VMCS_SEG_ACCESS_DATA_64                         EQU 0x0000C093 ; Present, Ring 0, Read/Write, D/B=1, G=1
+VMCS_SEG_ACCESS_UNUSABLE                        EQU 0x00010000 ; Bit 16 = 1: Segment Unusable (Mandatory for LDTR)
+VMCS_SEG_ACCESS_TSS_64_BUSY                     EQU 0x0000008B ; Present, Ring 0, Type=0xB (64-Bit Busy TSS)
