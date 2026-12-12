@@ -558,6 +558,40 @@ apply_cpu_speed_laws:
 
 
 
+; ==============================================================================
+; [8] SILENCE BACKGROUND PMU COUNTERS & BRANCH TRACE PIPELINE (MAXIMUM SPEED)
+;     Purpose: Eliminates background hardware event counting (PMU) and branch
+;              recording (LBR/BTS) to prevent PMI interrupts and cache pollution.
+;
+; MSR / REG             | ADDR  | BIT(S) | ACTION | HARDWARE EFFECT
+; ----------------------+-------+--------+--------+-----------------------------
+; IA32_PERF_GLOBAL_CTRL | 0x38F |  63:0  |   0    | Stop all PMC/Fixed counters
+; IA32_DEBUGCTL         | 0x1D9 |  63:0  |   0    | Disable LBR, BTS, TR, BTF
+; ==============================================================================
+
+; ------------------------------------------------------------------------------
+;   EXECUTION BLOCK (FLAT, ZERO-GP, BAREMETAL SAFE)
+; ------------------------------------------------------------------------------
+    ; 8.1 IA32_DEBUGCTL (0x1D9) -> Zero Branch Trace / LBR Pipeline Overhead
+    mov ecx, MSR_IA32_DEBUGCTL
+    xor eax, eax                    ; Clear LBR (Bit 0), BTF (Bit 1), TR (Bit 6), BTS (Bit 7)
+    xor edx, edx
+    wrmsr
+
+    ; 8.2 IA32_PERF_GLOBAL_CTRL (0x38F) -> Silence PMU Counters (Checked via CPUID 0x0A)
+    mov eax, 0x0A                   ; Query Architectural Performance Monitoring Leaf
+    cpuid
+    test al, al                     ; AL = PMU Version ID (0 = No PMU / Virtualized)
+    jz  .no_pmu
+    mov ecx, MSR_IA32_PERF_GLOBAL_CTRL
+    xor eax, eax                    ; Disable General PMCs (EAX[31:0] = 0)
+    xor edx, edx                    ; Disable Fixed Counters (EDX[31:0] = 0)
+    wrmsr
+.no_pmu:
+
+
+
+
 
 ;                            The Structure of Vectors (YMM, ZMM, XMM, TMM)
 ; -----------------------------------------------------------------------------------------------------
