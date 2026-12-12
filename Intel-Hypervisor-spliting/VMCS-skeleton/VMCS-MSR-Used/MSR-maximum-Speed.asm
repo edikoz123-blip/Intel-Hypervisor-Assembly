@@ -15,6 +15,18 @@ MSR_IA32_MTRRCAP                EQU 0x000000FE  ; [32-Bit PM: YES] MTRR Capabili
 MSR_IA32_MTRR_DEF_TYPE          EQU 0x000002FF  ; [32-Bit PM: YES] Default Memory Type (Enable + WB)
 MSR_IA32_MISC_ENABLE            EQU 0x000001A0  ; [32-Bit PM: YES] Fast-Strings (Bit 0) & HW Prefetchers
 
+;for MISC MSR: 
+MISC_FAST_STRINGS_ENABLE        EQU (1 << 0)    ; EAX Bit 0:  1 = Enable 64B ERMSB string ops
+MISC_HW_PREFETCH_DISABLE        EQU (1 << 9)    ; EAX Bit 9:  0 = Enable L2 Streamer Prefetcher
+MISC_ADJ_CACHELINE_DISABLE      EQU (1 << 19)   ; EAX Bit 19: 0 = Enable 128B Adjacent Line Prefetch
+MISC_DCU_STREAMER_DISABLE       EQU (1 << 5)    ; EDX Bit 5:  0 = Enable L1 Data Cache Streamer
+MISC_DCU_IP_DISABLE             EQU (1 << 7)    ; EDX Bit 7:  0 = Enable L1 IP-Based Prefetcher
+
+; Combined Masks for Read-Modify-Write on EDX:EAX:
+MISC_EAX_PREFETCH_ENABLE_MASK   EQU ~(MISC_HW_PREFETCH_DISABLE | MISC_ADJ_CACHELINE_DISABLE)
+MISC_EDX_PREFETCH_ENABLE_MASK   EQU ~(MISC_DCU_STREAMER_DISABLE | MISC_DCU_IP_DISABLE)
+
+
 PAT_DEFAULT_CLEAN               EQU 0x0007040600070406 ; Entry 0 = WB (0x06)
 MTRR_DEF_WB_CLEAN               EQU 0x00000806  ; MTRR Enable (Bit 11) + Write-Back (0x06)
 MISC_FAST_STRINGS_ENABLE        EQU (1 << 0)    ; Bit 0: Enable Hardware Fast-String Acceleration
@@ -98,149 +110,226 @@ SPEC_CTRL_MAX_SPEED_ZERO        EQU 0x00000000  ; Disable Speculative Throttling
 IA32_MPERF                      EQU 0x000000E7  ; [32-Bit PM: YES] Maximum Performance Clock Counter (R/W)
 IA32_APERF                      EQU 0x000000E8  ; [32-Bit PM: YES] Actual Performance Clock Counter (R/W)
 IA32_RTIT_CTL                   EQU 0x00000570  ; [32-Bit PM: YES*] Intel Processor Trace Control (Trap in Bitmap)
+
+; ==============================================================================
+; [8] HARDWARE PREFETCHERS, PMU & BRANCH PIPELINE CLEANUP (EQU DEFINITIONS)
+; ==============================================================================
+
+; --- 2. IA32_PERF_GLOBAL_CTRL (0x38F) - Performance Monitoring Unit (PMU) ---
+MSR_IA32_PERF_GLOBAL_CTRL       EQU 0x0000038F
+PERF_GLOBAL_CTRL_DISABLE_ALL    EQU 0x00000000  ; 0 = Stop all background PMC counter ticks
+
+; --- 3. IA32_DEBUGCTL (0x1D9) - Branch Trace & LBR Pipeline Overhead ---
+MSR_IA32_DEBUGCTL               EQU 0x000001D9
+DEBUGCTL_CLEAN_ZERO             EQU 0x00000000  ; 0 = Disable LBR, BTS, TR (Zero branch overhead)
+
 ; ==============================================================================
 
 ;												The code
 ;-----------------------------------------------------------------------------------------------------------
+
 ; ==============================================================================
-;   UNIFIED FLAT SILICON SPEED, CACHE, QOS & X2APIC LAWS (SINGLE-PASS CPUID)
+;   APPLY_CPU_SPEED_LAWS (FLAT, ZERO-STACK, ZERO-GP, MAXIMUM DENSITY)
+;   Clobbers: RAX, RBX, RCX, RDX, R8..R11, R14, R15
+; ==============================================================================
+; ==============================================================================
+; [0] PACKED CPUID CACHE -> R8..R11
+;     Executes CPUID once per leaf and packs 8x 32-bit outputs into 4x 64-bit
+;     registers (Upper 32 bits = High Reg | Lower 32 bits = Low Reg).
+;
+; REG | LEAF | PACKING [63:32 | 31:0] | BIT  | SRC BIT | HARDWARE FEATURE
+; ----+------+------------------------+------+---------+------------------------
+; R8  |  1   | [ ECX        | EDX   ] |  22  | EDX[22] | ACPI / Clock Modulation
+;     |      |                        |  53  | ECX[21] | x2APIC MSR Controller
+;     |      |                        |  63  | ECX[31] | Hypervisor (1=VM, 0=HW)
+; ----+------+------------------------+------+---------+------------------------
+; R9  |  1   | [ EBX        | EAX   ] | 31:0 | EAX     | CPU Family/Model/Step
+;     |      |                        | 63:56| EBX[31:24]| Initial Local APIC ID
+; ----+------+------------------------+------+---------+------------------------
+; R10 |  6   | [ ECX        | EAX   ] |   0  | EAX[0]  | Digital Thermal Sensor
+;     |      |                        |   7  | EAX[7]  | HWP (Auto Turbo P-State)
+;     |      |                        |  35  | ECX[3]  | EPB (Energy-Perf Bias)
+; ----+------+------------------------+------+---------+------------------------
+; R11 |  7.0 | [ EDX        | EBX   ] |   0  | EBX[0]  | FSGSBASE Instructions
+;     |      |                        |   1  | EBX[1]  | IA32_TSC_ADJUST (0x3B)
+;     |      |                        |  15  | EBX[15] | Intel RDT-A (CLOS Cache)
+;     |      |                        |  58  | EDX[26] | SPEC_CTRL (Spectre IBRS)
+;     |      |                        |  61  | EDX[29] | IA32_ARCH_CAPABILITIES
 ; ==============================================================================
 
 apply_cpu_speed_laws:
-; ==============================================================================
-;   PRE-STEP: PACKED 64-BIT CPUID CACHE INTO R8 - R11 (ZERO OVERWRITES)
-; ==============================================================================
-; Packs 8x 32-bit CPUID outputs into 4x 64-bit registers (R8..R11):
-;   R8  = [63:32] Leaf 1 ECX   | [31:0] Leaf 1 EDX
-;   R9  = [63:32] Leaf 1 EBX   | [31:0] Leaf 1 EAX
-;   R10 = [63:32] Leaf 6 ECX   | [31:0] Leaf 6 EAX
-;   R11 = [63:32] Leaf 7 EDX   | [31:0] Leaf 7 EBX
-; ==============================================================================
     mov eax, 1
     cpuid
-    mov r8d, edx                                    ; R8[31:0]  = Leaf 1 EDX (Bit 22: ACPI/ClockMod)
+    mov r8d, edx                    ; R8[31:0]  = Leaf 1 EDX
     shl rcx, 32
-    or  r8, rcx                                     ; R8[63:32] = Leaf 1 ECX (Bit 53: x2APIC, Bit 63: Hypervisor)
-
-    mov r9d, eax                                    ; R9[31:0]  = Leaf 1 EAX (CPU Stepping/Model)
+    or  r8, rcx                     ; R8[63:32] = Leaf 1 ECX
+    mov r9d, eax                    ; R9[31:0]  = Leaf 1 EAX
     shl rbx, 32
-    or  r9, rbx                                     ; R9[63:32] = Leaf 1 EBX (Initial APIC ID & CLFLUSH size)
+    or  r9, rbx                     ; R9[63:32] = Leaf 1 EBX
 
     mov eax, 6
     cpuid
-    mov r10d, eax                                   ; R10[31:0]  = Leaf 6 EAX (Bit 0: APERF/MPERF, Bit 7: HWP)
+    mov r10d, eax                   ; R10[31:0]  = Leaf 6 EAX
     shl rcx, 32
-    or  r10, rcx                                    ; R10[63:32] = Leaf 6 ECX (Bit 35: Energy-Perf Bias)
+    or  r10, rcx                    ; R10[63:32] = Leaf 6 ECX
 
     mov eax, 7
-    xor ecx, ecx
+    xor ecx, ecx                    ; Subleaf 0
     cpuid
-    mov r11d, ebx                                   ; R11[31:0]  = Leaf 7 EBX (Bit 0: FSGSBASE, Bit 1: TSC_ADJ, Bit 15: RDT)
+    mov r11d, ebx                   ; R11[31:0]  = Leaf 7 EBX
     shl rdx, 32
-    or  r11, rdx                                    ; R11[63:32] = Leaf 7 EDX (Bit 58: SPEC_CTRL, Bit 61: ARCH_CAPS)
+    or  r11, rdx                    ; R11[63:32] = Leaf 7 EDX
 
-; ==============================================================================
-;   STEP A (GROUP 2): DIRECT SILICON CLOCK, TURBO & ZERO-SLEEP LATENCY
-; ==============================================================================
-    ; 1. IA32_CLOCK_MODULATION (0x19A) -> Force 100% Clock Duty-Cycle (R8 Bit 22)
-    mov rax, (1 << 22)
-    test r8, rax
-    jz  .skip_clock_mod
+; ------------------------------------------------------------------------------
+; [1] SILICON CLOCK, TURBO & ZERO-SLEEP LATENCY
+;     Purpose: Eliminates hardware clock throttling, deep C-state wake delays,
+;              and power-saving frequency drops at the silicon PCU level.
+; ------------------------------------------------------------------------------
+
+    ; 1.1 IA32_CLOCK_MODULATION (0x19A) -> Force 100% Silicon Clock Duty-Cycle
+    ;     * Checked:    R8 Bit 22 (Leaf 1 EDX[22] ACPI ClockMod supported)
+    ;     * Bit 4:      On-Demand Clock Modulation Enable (0 = Disabled / Full Speed)
+    ;     * Bits [3:1]: Duty Cycle Ratio (000b = No throttling)
+    ;     * Bits [63:5]: Reserved (Must be 0)
+    bt  r8, 22
+    jnc .no_clk_mod
     mov ecx, IA32_CLOCK_MODULATION
-    mov eax, CLOCK_MODULATION_FULL_SPEED            ; 0x00000000 = 100% Duty Cycle
+    xor eax, eax                    ; Clear Bit 4 -> Disable throttling (100% clock)
     xor edx, edx
     wrmsr
-.skip_clock_mod:
+.no_clk_mod:
 
-    ; 2. MSR_PKG_CST_CONFIG_CONTROL (0xE2) -> Disable Deep Sleep (R8 Bit 63 == 0 & Bit 15 == 0)
-    mov rax, (1 << 63)                              ; Bit 63 = Leaf 1 ECX Bit 31 (Hypervisor / Bochs)
-    test r8, rax
-    jnz .skip_pkg_cst
+    ; 1.2 MSR_PKG_CST_CONFIG_CONTROL (0xE2) -> Lock Package to C0/C1 (Zero Wake Latency)
+    ;     * Checked:    R8 Bit 63 == 0 (Bare-metal only; virtual CPUs #GP on 0xE2)
+    ;     * Bits [3:0]: Package C-State Limit (0000b = C0/C1 only, blocks C3/C6/C7)
+    ;     * Bit 15:     CFG Lock (1 = Locked by BIOS -> WRMSR causes #GP)
+    bt  r8, 63
+    jc  .no_pkg_cst
     mov ecx, MSR_PKG_CST_CONFIG_CONTROL
     rdmsr
-    test eax, (1 << 15)                             ; Bit 15 = BIOS Lock Bit
-    jnz .skip_pkg_cst
-    and eax, 0xFFFFFFF0                             ; Clear Bits [3:0] -> C0/C1 Only (Zero Wake Latency)
+    bt  eax, 15                     ; Verify BIOS has not locked C-State config
+    jc  .no_pkg_cst
+    and al, 0xF0                    ; Clear [3:0] -> Prevent deep core power-gating
     wrmsr
-.skip_pkg_cst:
+.no_pkg_cst:
 
-    ; 3. IA32_ENERGY_PERF_BIAS (0x1B0) -> Max Performance Policy (R10 Bit 35 = Leaf 6 ECX Bit 3)
-    mov rax, (1 << 35)
-    test r10, rax
-    jz  .skip_epb
+    ; 1.3 IA32_ENERGY_PERF_BIAS (0x1B0) -> Maximum Performance Hint to PCU
+    ;     * Checked:    R10 Bit 35 (Leaf 6 ECX[3] EPB supported)
+    ;     * Bits [3:0]: Policy Hint (0 = Max Performance, 6 = Balanced, 15 = Power Save)
+    ;     * Bits [63:4]: Reserved (Must be 0)
+    bt  r10, 35
+    jnc .no_epb
     mov ecx, IA32_ENERGY_PERF_BIAS
-    mov eax, PERF_BIAS_MAX_SPEED                    ; 0x00000000 = Maximum Speed
+    xor eax, eax                    ; Policy 0x0 = Maximum frequency/voltage priority
     xor edx, edx
     wrmsr
-.skip_epb:
+.no_epb:
 
-    ; 4. IA32_PM_ENABLE (0x770) & IA32_HWP_REQUEST (0x774) -> Lock Turbo (R10 Bit 7)
-    test r10d, (1 << 7)
-    jz  .skip_hwp
+    ; 1.4 IA32_PM_ENABLE (0x770) & IA32_HWP_REQUEST (0x774) -> Lock Max Silicon Turbo
+    ;     * Checked:    R10D Bit 7 (Leaf 6 EAX[7] HWP supported)
+    ;     * 0x770 Bit 0: Enable HWP autonomous silicon P-state engine (Write-Once)
+    ;     * 0x771 [7:0]:  Highest_Performance (Max single-core turbo ratio)
+    ;     * 0x771 [15:8]: Guaranteed_Performance (Sustained all-core base/turbo)
+    ;     * 0x774 [7:0]:   Minimum_Performance (Floor = Highest -> Never downclocks)
+    ;     * 0x774 [15:8]:  Maximum_Performance (Ceiling = Highest)
+    ;     * 0x774 [23:16]: Desired_Performance (Explicit target = Highest)
+    ;     * 0x774 [31:24]: EPP / Energy-Performance Preference (0x00 = Max Turbo)
+    ;     * 0x774 [63:32]: Activity Window & Package Control (0 = Per-core control)
+    bt  r10d, 7
+    jnc .no_hwp
     mov ecx, IA32_PM_ENABLE
-    mov eax, 1                                      ; Bit 0 = Enable HWP
+    mov eax, 1                      ; Bit 0 = Activate HWP engine
     xor edx, edx
     wrmsr
 
     mov ecx, IA32_HWP_CAPABILITIES
-    rdmsr                                           ; AL = Highest Perf, AH = Guaranteed Perf
-    movzx r14d, al
-    movzx r15d, ah
-
+    rdmsr                           ; AL = Highest_Perf, AH = Guaranteed_Perf
+    movzx r14d, al                  ; Isolate Highest_Perf ratio
     mov eax, r14d
-    shl eax, 8                                      ; Bits [15:8] = Maximum_Performance
-    or  eax, r15d                                   ; Bits [7:0]  = Minimum_Performance
-    xor edx, edx                                    ; Bits [31:24] EPP = 0x00 (Max Turbo Speed)
+    shl eax, 8
+    or  eax, r14d                   ; Pack [15:8] Max = Highest
+    shl eax, 8
+    or  eax, r14d                   ; Pack [23:16] Desired = Highest, [7:0] Min = Highest, [31:24] EPP = 0x00
+    xor edx, edx                    ; Clear upper 32 bits (Per-core control, auto window)
     mov ecx, IA32_HWP_REQUEST
     wrmsr
-.skip_hwp:
+.no_hwp:
 
-    ; ==========================================================================
-    ; STEP B (GROUP 1): CACHE MAXIMIZATION & MEMORY SPEED (L1 / L2 / L3 WB)
-    ; ==========================================================================
-    ; Why: Forces the CPU to serve memory reads/writes directly from ultra-fast
-    ;      on-die L1/L2/L3 caches (Write-Back) instead of waiting on slow DRAM.
-    ; --------------------------------------------------------------------------
 
-    ; 5. Lock Page Attribute Table (IA32_PAT = 0x277)
-    ;    - Configured: 8x 8-bit memory type slots across EDX:EAX:
-    ;        * PAT0 (Bits [2:0] in EAX)   = 0x06 (Write-Back - Default for all RAM pages)
-    ;        * PAT1 (Bits [10:8] in EAX)  = 0x04 (Write-Through)
-    ;        * PAT2 (Bits [18:16] in EAX) = 0x07 (Uncached Minus / UC-)
-    ;        * PAT3 (Bits [26:24] in EAX) = 0x00 (Uncacheable - For MMIO / APIC)
-    ;        * PAT4..PAT7 (in EDX)        = Mirror of PAT0..PAT3 for PAT-bit=1 entries
+; ------------------------------------------------------------------------------
+; [2] MEMORY & CACHE ACCELERATION (PAT, MTRR, FAST-STRINGS)
+;     Purpose: Configures hardware page-level and physical-range caching rules
+;              to maximize L1/L2/L3 cache hits and 64-byte cache-line transfers.
+; ------------------------------------------------------------------------------
+
+    ; 2.1 IA32_PAT (0x277) -> Page Attribute Table Memory Type Matrix
+    ;     * Hardware Encoding (3-bit type per 8-bit slot; upper 5 bits Reserved = 0):
+    ;         0x00 = UC  (Uncacheable - Strict ordering for MMIO / APIC / PCIe)
+    ;         0x01 = WC  (Write-Combining - Burst writes for Framebuffer / DMA)
+    ;         0x04 = WT  (Write-Through - Writes go to cache and RAM simultaneously)
+    ;         0x05 = WP  (Write-Protected - Reads cached, writes invalidate cache)
+    ;         0x06 = WB  (Write-Back - Fastest; reads/writes served from L1/L2/L3)
+    ;         0x07 = UC- (Uncached Minus - UC unless overridden by MTRR to WC)
+    ;     * Slot Mapping (Indexed by PTE bits: [PAT | PCD | PWT]):
+    ;         EAX [7:0]   PAT0 (000b) = 0x06 (WB)   | EDX [7:0]   PAT4 (100b) = 0x06 (WB)
+    ;         EAX [15:8]  PAT1 (001b) = 0x04 (WT)   | EDX [15:8]  PAT5 (101b) = 0x04 (WT)
+    ;         EAX [23:16] PAT2 (010b) = 0x07 (UC-)  | EDX [23:16] PAT6 (110b) = 0x07 (UC-)
+    ;         EAX [31:24] PAT3 (011b) = 0x00 (UC)   | EDX [31:24] PAT7 (111b) = 0x00 (UC)
     mov ecx, MSR_IA32_PAT
-    mov eax, 0x00070406                             ; Lower 32-bit: PAT0=WB(06), PAT1=WT(04), PAT2=UC-(07), PAT3=UC(00)
-    mov edx, 0x00070406                             ; Upper 32-bit: PAT4=WB(06), PAT5=WT(04), PAT6=UC-(07), PAT7=UC(00)
+    mov eax, 0x00070406
+    mov edx, eax                    ; Mirror PAT0..3 into PAT4..7 in 1 instruction
     wrmsr
 
-    ; 6. Lock Default Physical Memory Type (IA32_MTRR_DEF_TYPE = 0x2FF)
-    ;    - Turned ON:  Bit 11 (MTRR Global Enable = 1)
-    ;    - Turned OFF: Bit 10 (Fixed-Range MTRRs left untouched/preserved via RMW)
-    ;    - Configured: Bits [2:0] = 0x06 (Write-Back default across all physical RAM)
+    ; 2.2 IA32_MTRR_DEF_TYPE (0x2FF) -> Physical Address Range Cacheability Default
+    ;     * Bits [2:0]: Default Memory Type (0x06 = Write-Back for all unmapped RAM)
+    ;     * Bits [7:3]: Reserved (Must be 0)
+    ;     * Bit 10:     Fixed-Range MTRRs Enable (Preserved via RMW for legacy 0x0..0xFFFFF)
+    ;     * Bit 11:     MTRR Global Enable (1 = Active; 0 = Forces entire RAM to UC!)
+    ;     * Bits [63:12]: Reserved (Must be 0)
     mov ecx, MSR_IA32_MTRR_DEF_TYPE
     rdmsr
-    and eax, 0xFFFFFF00                             ; Clear old default memory type bits [7:0]
-    or  eax, MTRR_DEF_WB_CLEAN                      ; Bit 11 (MTRR Enable) | 0x06 (Write-Back)
+    mov al, MTRR_DEF_WB_CLEAN & 0xFF        ; Set Default Type [2:0] = 0x06 (WB), clear [7:3]
+    and ah, 0xF0                            ; Clear upper nibble [11:8], preserve Bit 10 (Fixed MTRR)
+    or  ah, (MTRR_DEF_WB_CLEAN >> 8)        ; Set Bit 11 (Global MTRR Enable = 1)
     wrmsr
 
-    ; 7. Enable Hardware Fast-String Acceleration (IA32_MISC_ENABLE = 0x1A0)
-    ;    - Turned ON:  Bit 0 (Fast-Strings Enable = 1 -> REP MOVS/STOS move full 64B cache lines)
-    ;    - Preserved:  All other BIOS speed/turbo bits kept intact via Read-Modify-Write
+    ; --------------------------------------------------------------------------
+    ; 2.3 IA32_MISC_ENABLE (0x1A0) -> Fast-Strings & All 4 L1/L2 Prefetchers
+    ;     Note: Prefetcher flags are active-low Disable bits (0 = ENABLED).
+    ;
+    ; REG | BIT(S) | NAME                     | ACTION | HARDWARE EFFECT
+    ; ----+--------+--------------------------+--------+------------------------
+    ; EAX |   0    | Fast-Strings Enable      |   1    | 64B ERMSB cache-line ops
+    ;     |   9    | HW Prefetcher Disable    |   0    | Unlock L2 Streamer
+    ;     |  19    | Adj Cacheline Disable    |   0    | Unlock 128B Pair Fetch
+    ;     | Others | Turbo / EIST / XD-Bit    |  RMW   | Preserved intact
+    ; ----+--------+--------------------------+--------+------------------------
+    ; EDX |   5    | DCU Streamer Disable     |   0    | Unlock L1 Data Streamer
+    ;     |   7    | DCU IP Prefetch Disable  |   0    | Unlock L1 IP Predictor
+    ; --------------------------------------------------------------------------
     mov ecx, MSR_IA32_MISC_ENABLE
     rdmsr
-    or  eax, MISC_FAST_STRINGS_ENABLE               ; Set Bit 0 (Fast Strings)
+    bts eax, 0                                  ; Enable 64B Fast-Strings (ERMSB)
+    btr eax, 9                                  ; Enable L2 Hardware Prefetcher
+    bt  r8, 63                                  ; Bare-Metal check (QEMU may #GP on Bit 19 & EDX)
+    jc  .write_misc
+    btr eax, 19                                 ; Enable 128B Adjacent Cache-Line Prefetch
+    and edx, MISC_EDX_PREFETCH_ENABLE_MASK      ; Enable L1 DCU Streamer (EDX[5]) & IP (EDX[7])
+.write_misc:
     wrmsr
 
-    ; ==========================================================================
-    ; STEP C (GROUP 3): CLEAN 64-BIT SEGMENT BASES & TSC_AUX
-    ; ==========================================================================
-    ; Why: Clears any leftover firmware pointers in Host FS/GS bases so Ring -1
-    ;      starts completely clean, while Guest keeps zero-exit pass-through.
-    ; --------------------------------------------------------------------------
 
-    ; 8. Zero Host FS_BASE (0xC0000100), GS_BASE (0xC0000101) & KERNEL_GS_BASE (0xC0000102)
-    ;    - Turned OFF: All 64 address bits cleared to 0x0000000000000000
+; ------------------------------------------------------------------------------
+; [3] CLEAN 64-BIT BASES & CYCLE-EXACT TSC
+;     Purpose: Purges firmware/BIOS residual pointers from Host segment MSRs and
+;              eliminates artificial TSC clock skews for deterministic timing.
+; ------------------------------------------------------------------------------
+
+    ; 3.1 Zero Host FS_BASE (0xC0000100), GS_BASE (0xC0000101), KERNEL_GS_BASE (0xC0000102)
+    ;     & IA32_TSC_ADJUST (0x3B)
+    ;     * FS/GS/KERNEL_GS [63:0]: Canonical 64-bit base addresses (0x0 = clean Ring -1 state)
+    ;     * IA32_TSC_ADJUST [63:0]: Signed 64-bit hardware offset added to RDTSC/RDTSCP
+    ;       (Checked via R11D Bit 1 = Leaf 7 EBX[1]; 0 = raw unmodified silicon cycle counter)
     xor eax, eax
     xor edx, edx
     mov ecx, MSR_IA32_FS_BASE
@@ -250,189 +339,220 @@ apply_cpu_speed_laws:
     mov ecx, MSR_IA32_KERNEL_GS_BASE
     wrmsr
 
-    ; 9. Set Core ID Signature in IA32_TSC_AUX (0xC0000103)
-    ;    - Checked:    Extended CPUID 0x80000001 EDX Bit 27 (RDTSCP supported)
-    ;    - Configured: Bits [31:0] = 0 (Logical Core #0 signature for cycle-exact RDTSCP)
+    bt  r11d, 1                     ; Verify IA32_TSC_ADJUST (0x3B) hardware support
+    jnc .no_tsc_adj
+    mov ecx, IA32_TSC_ADJUST
+    wrmsr                           ; Clear BIOS TSC offset (EAX:EDX already 0)
+.no_tsc_adj:
+
+    ; 3.2 IA32_TSC_AUX (0xC0000103) -> Logical Processor Signature for RDTSCP
+    ;     * Checked:    Extended CPUID 0x80000001 EDX Bit 27 (RDTSCP supported)
+    ;     * Bits [31:0]: Auxiliary signature loaded into ECX upon RDTSCP (0 = Core #0)
+    ;     * Bits [63:32]: Reserved (Must be 0)
     mov eax, 0x80000001
     cpuid
-    test edx, (1 << 27)                             ; Bit 27 = RDTSCP Supported?
-    jz  .skip_tsc_aux
+    bt  edx, 27                     ; Bit 27 = RDTSCP instruction supported
+    jnc .no_tsc_aux
     mov ecx, MSR_IA32_TSC_AUX
-    xor eax, eax                                    ; Core ID = 0
+    xor eax, eax                    ; Core Signature = 0
     xor edx, edx
     wrmsr
-.skip_tsc_aux:
+.no_tsc_aux:
 
-    ; ==========================================================================
-    ; STEP D (GROUP 4): INTEL RDT / L2 & L3 CACHE RESERVATION (R11D Bit 15)
-    ; ==========================================================================
-    ; Why: Physically partitions on-die L2/L3 cache ways so the Host Hypervisor
-    ;      (CLOS 0) retains 100% cache capacity and the Guest (CLOS 1) cannot
-    ;      evict Hypervisor code/tables or perform Prime+Probe cache attacks.
-    ; --------------------------------------------------------------------------
-    test r11d, (1 << 15)                            ; R11D Bit 15 = Leaf 7 EBX Bit 15 (RDT-A Supported)
-    jz  .skip_rdt_qos
+; ------------------------------------------------------------------------------
+; [4] INTEL RDT / CACHE ALLOCATION (DYNAMIC WAY-MASK, ZERO-#GP)
+;     Purpose: Hardware-enforces physical L2/L3 cache way isolation via Class of
+;              Service (CLOS) to block Guest cache-flooding and Prime+Probe attacks.
+; ------------------------------------------------------------------------------
+    ; * Checked: R11D Bit 15 (Leaf 7 EBX[15] RDT-A Resource Director Technology)
+    ; * Leaf 0x10, Subleaf 0 EBX: Resource capability bitmask
+    ;     - Bit 1: L3 Cache Allocation Technology (CAT) supported
+    ;     - Bit 2: L2 Cache Allocation Technology (CAT) supported
+    bt  r11d, 15
+    jnc .no_rdt
 
-    mov eax, 0x10                                   ; Query CPUID Leaf 0x10 for RDT Resource Bitmask
+    mov eax, 0x10
     xor ecx, ecx
     cpuid
-    mov r14d, ebx                                   ; R14D = RDT Mask (Bit 1 = L3 CAT, Bit 2 = L2 CAT)
+    mov r14d, ebx                   ; Cache RDT resource support flags
 
-    ; 10. Partition L3 Cache (LLC) Ways: CLOS 0 = Full (0xFFFFF), CLOS 1 = Tiny (0x03)
-    ;     - Checked: R14D Bit 1 (L3 Cache Allocation supported)
-    test r14d, (1 << 1)
-    jz  .check_l2_qos
+    ; 4.1 L3 Cache Allocation (CPUID Leaf 0x10, Subleaf 1)
+    ;     * Subleaf 1 EAX[4:0]: Capacity Bitmask (CBM) Length - 1 (e.g. 19 -> 20 L3 ways)
+    ;     * Dynamic Mask Formula: (1 << (EAX[4:0] + 1)) - 1 -> Exact silicon mask (Zero-#GP)
+    ;     * IA32_L3_QOS_MASK_0 (0xC90): CLOS 0 (Host)  -> 100% L3 Ways unlocked
+    ;     * IA32_L3_QOS_MASK_1 (0xC91): CLOS 1 (Guest) -> 0x03 (Locked to 2 L3 Ways only)
+    bt  r14d, 1
+    jnc .check_l2_cat
+    mov eax, 0x10
+    mov ecx, 1
+    cpuid
+    and eax, 0x1F                   ; Isolate CBM Length - 1
+    inc eax                         ; Exact count of physical L3 cache ways
+    mov ecx, eax
+    mov r15d, 1
+    shl r15, cl
+    dec r15                         ; Build exact bitmask of all valid L3 ways
+
     mov ecx, IA32_L3_QOS_MASK_0
-    mov eax, L3_QOS_HOST_FULL_MASK                  ; CLOS 0 (Host): 100% L3 Cache Ways unlocked
+    mov eax, r15d                   ; CLOS 0 (Host): Full L3 cache access
     xor edx, edx
     wrmsr
+
     mov ecx, IA32_L3_QOS_MASK_1
-    mov eax, L3_QOS_GUEST_TINY_MASK                 ; CLOS 1 (Guest): Restricted to 2 L3 Ways (Anti-Flood)
-    xor edx, edx
+    mov eax, 0x03                   ; CLOS 1 (Guest): Restricted to Ways 0 & 1 (Anti-Side-Channel)
     wrmsr
 
-.check_l2_qos:
-    ; 11. Partition L2 Cache Ways: CLOS 0 = Full (0xFFFF), CLOS 1 = Tiny (0x03)
-    ;     - Checked: R14D Bit 2 (L2 Cache Allocation supported)
-    test r14d, (1 << 2)
-    jz  .bind_host_clos0
+.check_l2_cat:
+    ; 4.2 L2 Cache Allocation (CPUID Leaf 0x10, Subleaf 2)
+    ;     * Subleaf 2 EAX[4:0]: L2 Capacity Bitmask (CBM) Length - 1
+    ;     * IA32_L2_QOS_MASK_0 (0xD10): CLOS 0 (Host)  -> 100% L2 Ways unlocked
+    ;     * IA32_L2_QOS_MASK_1 (0xD11): CLOS 1 (Guest) -> 0x03 (Locked to 2 L2 Ways only)
+    bt  r14d, 2
+    jnc .bind_clos0
+    mov eax, 0x10
+    mov ecx, 2
+    cpuid
+    and eax, 0x1F
+    inc eax                         ; Exact count of physical L2 cache ways
+    mov ecx, eax
+    mov r15d, 1
+    shl r15, cl
+    dec r15                         ; Build exact bitmask of all valid L2 ways
+
     mov ecx, IA32_L2_QOS_MASK_0
-    mov eax, L2_QOS_HOST_FULL_MASK                  ; CLOS 0 (Host): 100% L2 Cache Ways unlocked
+    mov eax, r15d                   ; CLOS 0 (Host): Full L2 cache access
     xor edx, edx
     wrmsr
+
     mov ecx, IA32_L2_QOS_MASK_1
-    mov eax, L2_QOS_GUEST_TINY_MASK                 ; CLOS 1 (Guest): Restricted to 2 L2 Ways (Anti-Flood)
-    xor edx, edx
+    mov eax, 0x03                   ; CLOS 1 (Guest): Restricted to Ways 0 & 1
     wrmsr
 
-.bind_host_clos0:
-    ; 12. Bind Host Hypervisor Thread to CLOS 0 in IA32_PQR_ASSOC (0xC8F)
-    ;     - Turned OFF: Bits [9:0] (RMID = 0) & Bits [63:32] (CLOS = 0 -> Full Reserved Cache)
+.bind_clos0:
+    ; 4.3 IA32_PQR_ASSOC (0xC8F) -> Bind Active Logical Core to CLOS 0
+    ;     * Bits [9:0]:   RMID (Resource Monitoring ID = 0)
+    ;     * Bits [31:10]: Reserved (Must be 0)
+    ;     * Bits [63:32] (EDX): CLOS (Class of Service = 0 -> Host Full Cache)
     mov ecx, MSR_IA32_PQR_ASSOC
-    xor eax, eax                                    ; RMID = 0
-    xor edx, edx                                    ; CLOS = 0 (100% Cache Reserved for Host)
+    xor eax, eax                    ; RMID = 0
+    xor edx, edx                    ; CLOS = 0
     wrmsr
-.skip_rdt_qos:
+.no_rdt:
 
-    ; ==========================================================================
-    ; STEP E (GROUP 1D): X2APIC FAST INTERRUPTS & ZERO TSC DRIFT
-    ; ==========================================================================
-    ; Why: Eliminates BIOS clock offsets, stops non-critical thermal IRQs from
-    ;      stalling execution, and switches the interrupt controller from slow
-    ;      memory-mapped MMIO (xAPIC) to register-speed MSRs (x2APIC).
-    ; --------------------------------------------------------------------------
+; ------------------------------------------------------------------------------
+; [5] THERMAL INTERRUPT SILENCING & MSR-SPEED X2APIC CONTROLLER
+;     Purpose: Eliminates software thermal IRQ stalls and switches the Local
+;              APIC from slow uncacheable MMIO (xAPIC) to direct MSRs (x2APIC).
+;     Note:    IA32_TSC_ADJUST (0x3B) already zeroed in Section [3.1].
+; ------------------------------------------------------------------------------
 
-    ; 13. Zero BIOS TSC Offset (IA32_TSC_ADJUST = 0x3B)
-    ;     - Checked:    R11D Bit 1 (Leaf 7 EBX Bit 1 = IA32_TSC_ADJUST supported)
-    ;     - Turned OFF: All 64 offset bits cleared to 0 (Cycle-exact RDTSC timing)
-    test r11d, (1 << 1)                             ; R11D Bit 1 = IA32_TSC_ADJUST Supported?
-    jz  .skip_tsc_drift
-    mov ecx, IA32_TSC_ADJUST
-    xor eax, eax                                    ; Zero out any BIOS TSC offset
-    xor edx, edx
-    wrmsr
-.skip_tsc_drift:
-
-    ; 14. Disable Non-Critical Thermal Interrupts (IA32_THERM_INTERRUPT = 0x19B)
-    ;     - Checked:    R8D Bit 22 (Leaf 1 EDX Bit 22 = ACPI / Thermal Monitor supported)
-    ;     - Turned OFF: Bits [24:0] = 0 (Stops software thermal threshold IRQs;
-    ;                   hardware PROCHOT# thermal safety remains active automatically)
-    test r8d, (1 << 22)                             ; R8D Bit 22 = Thermal Control Supported?
-    jz  .skip_therm_irq
+    ; 5.1 IA32_THERM_INTERRUPT (0x19B) -> Silence Software Thermal Threshold IRQs
+    ;     * Checked:    R8D Bit 22 (Leaf 1 EDX[22] ACPI / Thermal Monitor supported)
+    ;     * Bit 0:      High-Temp Interrupt Enable (0 = Masked)
+    ;     * Bit 1:      Low-Temp Interrupt Enable (0 = Masked)
+    ;     * Bit 2:      PROCHOT# Interrupt Enable (0 = Masked; hardware PROCHOT# safety stays active)
+    ;     * Bit 4:      Critical Temp Interrupt Enable (0 = Masked)
+    ;     * Bit 15:     Threshold #1 Interrupt Enable (0 = Masked)
+    ;     * Bit 23:     Threshold #2 Interrupt Enable (0 = Masked)
+    ;     * Bit 24:     Power Limit Notification Enable (0 = Masked)
+    bt  r8d, 22
+    jnc .no_therm_irq
     mov ecx, IA32_THERM_INTERRUPT
-    xor eax, eax                                    ; 0 = Zero thermal interrupt overhead
+    xor eax, eax                    ; Clear all thermal IRQ masks -> Zero IRQ latency overhead
     xor edx, edx
     wrmsr
-.skip_therm_irq:
+.no_therm_irq:
 
-    ; 15. Switch Local APIC from Legacy MMIO xAPIC to Ultra-Fast MSR x2APIC Mode
-    ;     - Checked:    R8 Bit 53 (Leaf 1 ECX Bit 21 = x2APIC hardware supported)
-    ;     - Turned ON:  IA32_APIC_BASE (0x1B) Bit 11 (APIC Global Enable) + Bit 10 (x2APIC Mode)
-    ;     - Preserved:  Upper physical APIC base bits [35:12] kept intact via Read-Modify-Write
-    mov rax, (1 << 53)                              ; Bit 53 = Leaf 1 ECX Bit 21 (x2APIC)
-    test r8, rax
-    jz  .skip_x2apic
+    ; 5.2 IA32_APIC_BASE (0x1B) -> Transition Local APIC to Register-Speed x2APIC Mode
+    ;     * Checked:    R8 Bit 53 (Leaf 1 ECX[21] x2APIC hardware supported)
+    ;     * Bit 8:      BSP Flag (1 = Bootstrap Processor, Read-Only; preserved via RMW)
+    ;     * Bit 10:     EXTD (1 = Enable x2APIC MSR interface 0x800..0x83F; disables 0xFEE00000 MMIO)
+    ;     * Bit 11:     EN (1 = APIC Global Enable; must already be 1 before setting Bit 10)
+    ;     * Bits [35:12]: APIC Base Physical Page Frame (Preserved via RMW)
+    bt  r8, 53
+    jnc .no_x2apic
     mov ecx, IA32_APIC_BASE
     rdmsr
-    or  eax, APIC_BASE_X2APIC_ENABLE                ; Bit 11 (APIC Enable) | Bit 10 (x2APIC Mode)
+    or  eax, APIC_BASE_X2APIC_ENABLE        ; Set Bit 11 (Global EN) | Bit 10 (x2APIC EXTD)
     wrmsr
 
-    ; 16. Enable x2APIC Software Unit (IA32_X2APIC_SIVR = 0x80F)
-    ;     - Turned ON:  Bit 8 (APIC Software Enable = 1) + Bits [7:0] = 0xFF (Spurious Vector)
-    ;     - Turned OFF: Bit 12 (EOI-Broadcast Suppression left 0 = standard broadcast)
+    ; 5.3 IA32_X2APIC_SIVR (0x80F) -> Spurious Interrupt Vector Register
+    ;     * Bits [7:0]: Spurious Vector (0xFF = Highest-priority vector, bits [3:0] hardwired 1s)
+    ;     * Bit 8:      APIC Software Enable/Disable (1 = Enable Local APIC unit)
+    ;     * Bit 9:      Focus Processor Checking (0 = Enabled)
+    ;     * Bit 12:     EOI-Broadcast Suppression (0 = Standard EOI broadcast to I/O APIC)
     mov ecx, IA32_X2APIC_SIVR
-    mov eax, (X2APIC_SIVR_ENABLE_BIT | 0xFF)        ; Bit 8 (Enable APIC) | Spurious Vector 0xFF
+    mov eax, (X2APIC_SIVR_ENABLE_BIT | 0xFF)
     xor edx, edx
     wrmsr
 
-    ; 17. Mask Legacy 8259 PIC Pass-Through Pin (IA32_X2APIC_LVT_LINT0 = 0x835)
-    ;     - Turned ON:  Bit 16 (Mask = 1 -> Blocks legacy external PIC interrupts)
+    ; 5.4 IA32_X2APIC_LVT_LINT0 (0x835) -> Mask Legacy 8259 PIC Pass-Through Pin
+    ;     * Bits [7:0]:   Interrupt Vector (0x00 when masked)
+    ;     * Bits [10:8]:  Delivery Mode (000b = Fixed)
+    ;     * Bit 16:       Mask Bit (1 = Masked; blocks legacy external 8259 PIC ExtINT signals)
     mov ecx, IA32_X2APIC_LVT_LINT0
-    mov eax, X2APIC_LVT_MASKED_BIT                  ; Bit 16 = Mask Legacy 8259 PIC
+    mov eax, X2APIC_LVT_MASKED_BIT          ; Bit 16 = 1 (Masked)
     xor edx, edx
     wrmsr
 
-    ; 18. Accept All Interrupt Priority Classes (IA32_X2APIC_TPR = 0x808)
-    ;     - Turned OFF: Bits [7:0] = 0 (Task Priority 0 = zero interrupt masking delay)
+    ; 5.5 IA32_X2APIC_TPR (0x808) -> Task Priority Register (Zero Interrupt Masking)
+    ;     * Bits [3:0]: Task Priority Sub-Class (0 = Accept all sub-classes)
+    ;     * Bits [7:4]: Task Priority Class (0 = Accept all interrupt vectors 0x10..0xFF)
     mov ecx, IA32_X2APIC_TPR
-    xor eax, eax                                    ; Priority = 0 (Accept All IRQs)
-    xor edx, edx
-    wrmsr
-
-    ; 19. Clear APIC Error Status Register (IA32_X2APIC_ESR = 0x828)
-    ;     - Turned OFF: Bits [7:0] = 0 (Clears any boot-time APIC bus errors)
-    mov ecx, IA32_X2APIC_ESR
-    xor eax, eax                                    ; Clear APIC Error Status
-    xor edx, edx
-    wrmsr
-.skip_x2apic:
-
-    ; ==========================================================================
-    ; STEP F (GROUPS 1E & 1F): C1E FREQUENCY LOCK, UNTHROTTLED IPC & MPERF/APERF
-    ; ==========================================================================
-    ; Why: Prevents frequency drops on short idle transitions (C1E), removes
-    ;      speculative execution throttling in IA32_SPEC_CTRL for maximum IPC,
-    ;      and resets hardware frequency counters (MPERF/APERF) for clean metrics.
-    ; --------------------------------------------------------------------------
-
-    ; 20. Disable C1E Auto-Downclocking (MSR_POWER_CTL = 0x1FC)
-    ;     - Checked:    R8 Bit 63 == 0 (Leaf 1 ECX Bit 31: Real iron only; skips Bochs)
-    ;     - Turned OFF: Bit 1 (C1E Enable = 0 -> Prevents core from dropping voltage/clock on idle)
-    ;     - Preserved:  All other power/PROCHOT control bits kept intact via Read-Modify-Write
-    mov rax, (1 << 63)                              ; Bit 63 = Leaf 1 ECX Bit 31 (Hypervisor / Bochs)
-    test r8, rax
-    jnz .skip_power_ctl
-    mov ecx, MSR_POWER_CTL
-    rdmsr
-    and eax, POWER_CTL_C1E_DISABLE_MASK             ; Clear Bit 1 (~(1 << 1)) -> Keep peak frequency locked
-    wrmsr
-.skip_power_ctl:
-
-    ; 21. Unthrottle Speculative Execution Pipeline (IA32_SPEC_CTRL = 0x48)
-    ;     - Checked:    R11 Bit 58 (Leaf 7 EDX Bit 26 = IBRS / SPEC_CTRL supported)
-    ;     - Turned OFF: Bit 0 (IBRS = 0), Bit 1 (STIBP = 0), Bit 2 (SSBD = 0)
-    ;     - Why:        Zeroes all speculative pipeline barriers for maximum IPC & branch speed
-    mov rax, (1 << 58)                              ; Bit 58 = Leaf 7 EDX Bit 26 (IA32_SPEC_CTRL)
-    test r11, rax
-    jz  .skip_spec_ctrl_speed
-    mov ecx, IA32_SPEC_CTRL
-    mov eax, SPEC_CTRL_MAX_SPEED_ZERO               ; 0x00000000 = Unthrottled branch & store pipeline
-    xor edx, edx
-    wrmsr
-.skip_spec_ctrl_speed:
-
-    ; 22. Reset Hardware Frequency Ratio Counters (IA32_MPERF = 0xE7 & IA32_APERF = 0xE8)
-    ;     - Checked:    R10D Bit 0 (Leaf 6 EAX Bit 0 = Hardware Coordination Feedback MPERF/APERF)
-    ;     - Turned OFF: All 64 counter bits zeroed to establish a clean Turbo ratio baseline
-    test r10d, (1 << 0)                             ; R10D Bit 0 = MPERF / APERF Supported?
-    jz  .skip_aperf_mperf
     xor eax, eax
     xor edx, edx
-    mov ecx, IA32_MPERF                             ; Reset Maximum Performance Clock Counter to 0
     wrmsr
-    mov ecx, IA32_APERF                             ; Reset Actual Performance Clock Counter to 0
+
+    ; 5.6 IA32_X2APIC_ESR (0x828) -> Clear APIC Error Status Register
+    ;     * Write Semantics: Any write to 0x828 arms/clears internal APIC error latches
+    ;       (Bit 0: Send Checksum, Bit 1: Receive Checksum, Bit 2: Send Accept, Bit 3: Recv Accept,
+    ;        Bit 5: Send Illegal Vector, Bit 6: Recv Illegal Vector, Bit 7: Illegal Reg Address)
+    ;     * Note: Must write 0 to EDX:EAX; non-zero write causes #GP(0) in x2APIC mode
+    mov ecx, IA32_X2APIC_ESR
+    wrmsr                                   ; EAX:EDX already 0 from step 5.5
+.no_x2apic:
+
+; ==============================================================================
+; [6] C1E FREQUENCY LOCK, UNTHROTTLED IPC & MPERF/APERF BASELINE
+;     Prevents idle voltage/clock drops (C1E), clears speculative execution
+;     barriers for peak IPC, and zeroes hardware frequency ratio counters.
+;
+; MSR / REG            | ADDR  | BIT(S) | ACTION | HARDWARE EFFECT
+; ---------------------+-------+--------+--------+------------------------------
+; MSR_POWER_CTL        | 0x1FC |   1    |   0    | Disable C1E auto-downclock
+; IA32_SPEC_CTRL       | 0x048 |  2:0   |   0    | Clear IBRS/STIBP/SSBD (Max IPC)
+; IA32_MPERF           | 0x0E7 |  63:0  |   0    | Reset Max-Freq ref counter
+; IA32_APERF           | 0x0E8 |  63:0  |   0    | Reset Actual-Freq cycle counter
+; ==============================================================================
+
+    ; 6.1 MSR_POWER_CTL (0x1FC) -> Disable C1E Auto-Downclocking (Bare-Metal Only)
+    bt  r8, 63                      ; Skip if Hypervisor Present (R8[63] == 1)
+    jc  .no_power_ctl
+    mov ecx, MSR_POWER_CTL
+    rdmsr
+    btr eax, 1                      ; Clear Bit 1 (C1E Enable = 0) -> Lock peak V/F
     wrmsr
-.skip_aperf_mperf:
+.no_power_ctl:
+
+    ; 6.2 IA32_SPEC_CTRL (0x048) -> Unthrottle Speculative Pipeline (Max IPC)
+    bt  r11, 58                     ; Check Leaf 7 EDX[26] (SPEC_CTRL supported)
+    jnc .no_spec_ctrl
+    mov ecx, IA32_SPEC_CTRL
+    xor eax, eax                    ; Bit 0 (IBRS)=0, Bit 1 (STIBP)=0, Bit 2 (SSBD)=0
+    xor edx, edx
+    wrmsr
+.no_spec_ctrl:
+
+    ; 6.3 IA32_MPERF (0x0E7) & IA32_APERF (0x0E8) -> Zero Frequency Ratio Counters
+    bt  r10d, 0                     ; Check Leaf 6 EAX[0] (APERF/MPERF feedback)
+    jnc .no_aperf_mperf
+    xor eax, eax                    ; Zero 64-bit baseline (Effective Freq = TSC * APERF/MPERF)
+    xor edx, edx
+    mov ecx, IA32_MPERF
+    wrmsr
+    mov ecx, IA32_APERF
+    wrmsr
+.no_aperf_mperf:
 
 
 
@@ -466,66 +586,69 @@ XCR0_AVX512_FULL_MASK           EQU (XCR0_AVX2_FULL_MASK | XCR0_AVX512_OPMASK | 
 ; ==============================================================================
 
 ; ==============================================================================
-;   STEP G: UNLOCK 512-BIT AVX-512 VECTORS, FSGSBASE & TLB CACHING (CR4 + XCR0)
+; [7] EXTREME VECTOR & PIPELINE ACCELERATION (CR0, CR4 & XCR0)
+;     Unlocks 256-bit YMM / 512-bit ZMM vector units, zero-MSR FS/GS base ops,
+;     and global/PCID TLB pinning without pipeline flushes.
+;
+; REG  | BIT(S) | NAME           | HARDWARE EFFECT
+; -----+--------+----------------+----------------------------------------------
+; CR0  |   1    | MP             | Monitor Coprocessor = 1 (Required for SIMD)
+;      |  3:2   | TS / EM        | Task Switched = 0, Emulation = 0 (No #NM/#UD)
+; -----+--------+----------------+----------------------------------------------
+; CR4  |   7    | PGE            | Page Global Enable (Pin Ring -1 TLB entries)
+;      |  10:9  | OSXMMEXCPT/FX  | Enable 128-bit XMM & native SIMD exceptions
+;      |   16   | FSGSBASE       | Enable RDFSBASE/WRFSBASE (Zero-MSR speed)
+;      |   17   | PCIDE          | Process-Context ID (Requires CR3[11:0] == 0)
+;      |   18   | OSXSAVE        | Unlock XGETBV/XSETBV & AVX/AVX-512 states
+; -----+--------+----------------+----------------------------------------------
+; XCR0 |  1:0   | SSE | X87      | Mandatory base FPU + 128-bit XMM state (0x03)
+;      |   2    | AVX            | 256-bit YMM0-YMM15 vector state (0x07)
+;      |  7:5   | AVX-512        | Opmask K0-K7 + ZMM0-ZMM31 (0xE7 = 512-bit)
 ; ==============================================================================
-; Why: Unlocks 256-bit (YMM) & 512-bit (ZMM) vector registers (64 bytes/cycle),
-;      enables zero-MSR RDFSBASE/WRFSBASE instructions, and keeps Hypervisor
-;      page translations pinned in the TLB (CR4.PGE + CR4.PCIDE).
-; Uses Packed CPUID Cache:
-;   - R8  Bit 49 = Leaf 1 ECX Bit 17 (PCID)
-;   - R8  Bit 58 = Leaf 1 ECX Bit 26 (XSAVE / XSETBV)
-;   - R11 Bit 0  = Leaf 7 EBX Bit 0  (FSGSBASE)
-; ------------------------------------------------------------------------------
 
-    ; 1. Clear CR0.EM (Bit 2) & CR0.TS (Bit 3), Set CR0.MP (Bit 1)
-    ;    - Mandatory before executing SSE / AVX / XSETBV (prevents #NM and #UD)
+    ; 7.1 Prepare CR0: Clear EM (Bit 2) & TS (Bit 3), Set MP (Bit 1)
     mov rax, cr0
-    and rax, ~((1 << 2) | (1 << 3))                 ; Turn OFF Bit 2 (EM=0) & Bit 3 (TS=0)
-    or  rax, (1 << 1)                               ; Turn ON  Bit 1 (MP=1)
+    and al, 0xF3                    ; Clear Bit 2 (EM) & Bit 3 (TS) in 1 byte op
+    or  al, 0x02                    ; Set Bit 1 (MP = 1)
     mov cr0, rax
 
-    ; 2. Enable Base SIMD & Global TLB Speed Bits in CR4 (PGE, OSFXSR, OSXMMEXCPT)
+    ; 7.2 Build CR4 Acceleration Mask (PGE | OSFXSR | OSXMMEXCPT)
     mov rax, cr4
     or  rax, (CR4_PGE | CR4_OSFXSR | CR4_OSXMMEXCPT)
 
-    ;    - Check R11D Bit 0 (Leaf 7 EBX Bit 0 = FSGSBASE Supported)
-    test r11d, (1 << 0)
-    jz  .no_fsgsbase
-    or  rax, CR4_FSGSBASE                           ; Turn ON Bit 16 (Zero-MSR segment base speed)
+    bt  r11d, 0                     ; Leaf 7 EBX[0] = FSGSBASE supported?
+    jnc .no_fsgsbase
+    or  rax, CR4_FSGSBASE           ; Bit 16 = Fast user/supervisor FS/GS access
 .no_fsgsbase:
 
-    ;    - Check R8 Bit 49 (Leaf 1 ECX Bit 17 = PCID Supported; safe since CR3[11:0] == 0)
-    mov rcx, (1 << 49)
-    test r8, rcx
-    jz  .no_pcide
-    or  rax, CR4_PCIDE                              ; Turn ON Bit 17 (Fast TLB context tagging)
+    bt  r8, 49                      ; Leaf 1 ECX[17] = PCID supported?
+    jnc .no_pcide
+    mov rcx, cr3
+    test cx, 0x0FFF                 ; Mandatory hardware check: CR3[11:0] MUST be 0
+    jnz .no_pcide
+    or  rax, CR4_PCIDE              ; Bit 17 = Zero-flush TLB context tagging
 .no_pcide:
 
-    ;    - Check R8 Bit 58 (Leaf 1 ECX Bit 26 = XSAVE / XSETBV Supported)
-    mov rcx, (1 << 58)
-    test r8, rcx
-    jz  .write_cr4_only
-    or  rax, CR4_OSXSAVE                            ; Turn ON Bit 18 (Unlocks XSETBV & AVX/AVX-512)
+    bt  r8, 58                      ; Leaf 1 ECX[26] = XSAVE / XSETBV supported?
+    jnc .commit_cr4
+    or  rax, CR4_OSXSAVE            ; Bit 18 = Unlock XSETBV & extended vectors
     mov cr4, rax
 
-    ; 3. Query Supported XCR0 Vector Bitmask via CPUID Leaf 0x0D, Subleaf 0
+    ; 7.3 Query Silicon XCR0 Mask (CPUID 0x0D.0) & Enable AVX / AVX-512
     mov eax, 0x0D
     xor ecx, ecx
-    cpuid                                           ; EAX = Hardware-supported XCR0 bitmask
-    mov r14d, eax                                   ; Save supported XCR0 mask in R14D
+    cpuid                           ; EAX = Hardware-supported XCR0 bitmask
+    and eax, XCR0_AVX512_FULL_MASK  ; Intersect requested (0xE7) with silicon mask
+    or  eax, (XCR0_X87 | XCR0_SSE)  ; Guarantee mandatory x87 (Bit 0) + SSE (Bit 1)
+    xor ecx, ecx                    ; ECX = 0 selects XCR0
+    xor edx, edx                    ; Upper 32 bits = 0
+    xsetbv                          ; Commit active vector width to hardware
+    jmp .done_vectors
 
-    ;    - Activate Maximum Vector Width (512-bit AVX-512 = 0xE7, or 256-bit AVX2 = 0x07)
-    mov eax, XCR0_AVX512_FULL_MASK                  ; Request x87 + SSE + AVX + full AVX-512 (0xE7)
-    and eax, r14d                                   ; Mask strictly with bits supported by silicon
-    or  eax, (XCR0_X87 | XCR0_SSE)                  ; Ensure mandatory x87 (Bit 0) + SSE (Bit 1) are set
-    xor ecx, ecx                                    ; ECX = 0 selects XCR0
-    xor edx, edx                                    ; Upper 32 bits of XCR0 = 0
-    xsetbv                                          ; Activate 256-bit / 512-bit Vector Execution Units!
-    jmp .done_vector_speed
-
-.write_cr4_only:
+.commit_cr4:
     mov cr4, rax
-.done_vector_speed:
+.done_vectors:
+
 
 
     ; Note on Remaining EQU Constants in Groups 1E/1F:
@@ -536,4 +659,13 @@ XCR0_AVX512_FULL_MASK           EQU (XCR0_AVX2_FULL_MASK | XCR0_AVX512_OPMASK | 
 
 
     
+
+
+
+
+
+
+
+
+
 
