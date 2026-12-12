@@ -9,6 +9,8 @@
 ;   * Protect 0x00000000 - 0x0009FFFF in Guest EPT (Unmapped / Host Exclusive).
 ; ==============================================================================
 
+; in the future create TDX Intel feature also!
+
 ; ==============================================================================
 ;           SYSTEM PHYSICAL MEMORY MAP (4KB ALIGNED BARE-METAL LAYOUT)
 ; ==============================================================================
@@ -2246,3 +2248,5 @@ VMCS_SEG_ACCESS_CODE_64                         EQU 0x0000A09B ; Present, Ring 0
 VMCS_SEG_ACCESS_DATA_64                         EQU 0x0000C093 ; Present, Ring 0, Read/Write, D/B=1, G=1
 VMCS_SEG_ACCESS_UNUSABLE                        EQU 0x00010000 ; Bit 16 = 1: Segment Unusable (Mandatory for LDTR)
 VMCS_SEG_ACCESS_TSS_64_BUSY                     EQU 0x0000008B ; Present, Ring 0, Type=0xB (64-Bit Busy TSS)
+
+
