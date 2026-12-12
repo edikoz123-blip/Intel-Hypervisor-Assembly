@@ -162,10 +162,6 @@ VMCS_CTRL_MSR_BITMAP                            EQU 0x00002004 ; 64-Bit MSR Perm
 VMCS_CTRL_CPU_EXEC_USE_IO_BITMAPS               EQU (1 << 25)  ; Primary Exec Bit 25: Activate I/O Bitmaps (Overrides Unconditional)
 VMCS_CTRL_CPU_EXEC_USE_MSR_BITMAPS              EQU (1 << 28)  ; Primary Exec Bit 28: Activate MSR Bitmaps (Prevents Unwanted Exits)
 
-MSR_BITMAP_ADDRESS                              EQU MEM_MSR_BITMAP_BASE  ; 0x0000D000 (4KB Page: 4x 1KB Sub-Regions)
-IO_BITMAP_A_ADDRESS                             EQU MEM_IO_BITMAP_A_BASE ; 0x0000E000 (4KB Page: Ports 0x0000 - 0x7FFF)
-IO_BITMAP_B_ADDRESS                             EQU MEM_IO_BITMAP_B_BASE ; 0x0000F000 (4KB Page: Ports 0x8000 - 0xFFFF)
-
 MSR_BITMAP_READ_LOW_OFFSET                      EQU 0x00000000 ; Offset +0x000: Read Bitmap for Low MSRs  (0x00000000 - 0x00001FFF)
 MSR_BITMAP_READ_HIGH_OFFSET                     EQU 0x00000400 ; Offset +0x400: Read Bitmap for High MSRs (0xC0000000 - 0xC0001FFF)
 MSR_BITMAP_WRITE_LOW_OFFSET                     EQU 0x00000800 ; Offset +0x800: Write Bitmap for Low MSRs  (0x00000000 - 0x00001FFF)
@@ -180,6 +176,107 @@ MSR_TRAP_PASSTHROUGH_BIT                        EQU 0          ; Bit = 0: Allow 
 ; rdx = High 32-Bits (Clobbered by RDMSR/WRMSR)
 ; ------------------------------------------------------------------------------
 ;The code structure:
+
+; ==============================================================================
+; [BITMAPS] MSR & I/O PERMISSION BITMAPS POPULATION + VMCS WIRING
+;      Purpose:
+;        1. Configures IO_BITMAP_A (0x0E000) & IO_BITMAP_B (0x0F000) to allow
+;           harmless guest I/O while trapping PCI Configuration Space (0xCF8-0xCFF)
+;           and CMOS/RTC ports (0x70-0x71) so Guest cannot bypass IOMMU or clock.
+;        2. Configures MSR_BITMAP (0x0D000) to allow fast Guest SYSCALL/FS/GS ops
+;           (Bit = 0), while trapping all critical security MSRs (Bit = 1) such as
+;           IA32_FEATURE_CONTROL (0x3A), TSX_CTRL (0x122), TME (0x982), RDT (0xC8F),
+;           and EFER (0xC0000080) so Guest cannot disable NXE or VMX protections.
+; ==============================================================================
+
+setup_msr_and_io_bitmaps:
+    ; --------------------------------------------------------------------------
+    ; 1. Zero-Initialize All 3 Bitmap Pages (12KB = 1536 QWORDs: 0x0D000 - 0x0FFFF)
+    ;    * Default State = 0 (Pass-through: zero VM-Exit overhead on normal ops).
+    ; --------------------------------------------------------------------------
+    mov rdi, MEM_MSR_BITMAP_BASE            ; 0x0000D000
+    mov ecx, 1536                           ; 3 * 4096 bytes / 8 = 1536 QWORDs
+    xor eax, eax
+    rep stosq
+
+    ; --------------------------------------------------------------------------
+    ; 2. Trap Dangerous Hardware I/O Ports in IO_BITMAP_A (0x0000E000)
+    ;    * Each bit N corresponds directly to I/O Port N (0x0000 - 0x7FFF).
+    ;    * Ports 0x70 - 0x71: CMOS RAM / NMI Mask Control (Prevent NMI disabling!)
+    ;    * Ports 0xCF8 - 0xCFF: PCI Configuration Address/Data (Block raw DMA/PCIe!)
+    ; --------------------------------------------------------------------------
+    mov rdi, IO_BITMAP_A_ADDRESS            ; 0x0000E000
+    bts dword [rdi], 0x70                   ; Trap CMOS Address Port 0x70
+    bts dword [rdi], 0x71                   ; Trap CMOS Data Port 0x71
+
+    ; Trap full 8-port PCI Configuration block (0xCF8 .. 0xCFF):
+    ; Byte offset = 0xCF8 / 8 = 0x19F (415), Bit 0..7 = Ports 0xCF8..0xCFF!
+    mov byte [rdi + (0xCF8 / 8)], 0xFF      ; Trap all 8 PCI Config ports in 1 byte!
+
+    ; --------------------------------------------------------------------------
+    ; 3. Trap Critical Security & Architecture MSRs in MSR_BITMAP (0x0000D000)
+    ;    * Layout:
+    ;      - Read Low   (0x0000..0x1FFF) -> Base + 0x000
+    ;      - Read High  (0xC0000000..0xC0001FFF) -> Base + 0x400
+    ;      - Write Low  (0x0000..0x1FFF) -> Base + 0x800
+    ;      - Write High (0xC0000000..0xC0001FFF) -> Base + 0xC00
+    ; --------------------------------------------------------------------------
+    mov rdi, MSR_BITMAP_ADDRESS             ; 0x0000D000
+
+    ; --- 3.1 Trap Low MSR Writes (Offset +0x800) & Reads (Offset +0x000) ---
+    ; Trap IA32_APIC_BASE (0x1B) Write -> Prevent Guest from relocating/disabling APIC
+    bts dword [rdi + MSR_BITMAP_WRITE_LOW_OFFSET], 0x1B
+
+    ; Trap IA32_FEATURE_CONTROL (0x3A) Read & Write -> Hide VMX/SGX capabilities
+    bts dword [rdi + MSR_BITMAP_READ_LOW_OFFSET],  0x3A
+    bts dword [rdi + MSR_BITMAP_WRITE_LOW_OFFSET], 0x3A
+
+    ; Trap IA32_SPEC_CTRL (0x48) & ARCH_CAPABILITIES (0x10A) -> Enforce Spectre locks
+    bts dword [rdi + MSR_BITMAP_WRITE_LOW_OFFSET], 0x48
+    bts dword [rdi + MSR_BITMAP_WRITE_LOW_OFFSET], 0x10A
+
+    ; Trap IA32_TSX_CTRL (0x122) Read & Write -> Keep TSX hidden & locked from Guest
+    bts dword [rdi + MSR_BITMAP_READ_LOW_OFFSET],  0x122
+    bts dword [rdi + MSR_BITMAP_WRITE_LOW_OFFSET], 0x122
+
+    ; Trap IA32_DEBUGCTL (0x1D9) & IA32_RTIT_CTL (0x570) -> Prevent trace tampering
+    bts dword [rdi + MSR_BITMAP_WRITE_LOW_OFFSET], 0x1D9
+    bts dword [rdi + MSR_BITMAP_WRITE_LOW_OFFSET], 0x570
+
+    ; Trap CET Supervisor MSRs (0x6A2, 0x6A4, 0x6A8) -> Protect Host Shadow Stack
+    bts dword [rdi + MSR_BITMAP_WRITE_LOW_OFFSET], 0x6A2
+    bts dword [rdi + MSR_BITMAP_WRITE_LOW_OFFSET], 0x6A4
+    bts dword [rdi + MSR_BITMAP_WRITE_LOW_OFFSET], 0x6A8
+
+    ; Trap TME/MKTME (0x981 - 0x984) & RDT CLOS (0xC8F) -> Protect RAM keys & Cache Ways
+    bts dword [rdi + MSR_BITMAP_WRITE_LOW_OFFSET], 0x981
+    bts dword [rdi + MSR_BITMAP_WRITE_LOW_OFFSET], 0x982
+    bts dword [rdi + MSR_BITMAP_WRITE_LOW_OFFSET], 0xC8F
+
+    ; --- 3.2 Trap High MSR Writes (Offset +0xC00) ---
+    ; Trap IA32_EFER (0xC0000080 -> Index 0x80) Write -> Block Guest from clearing NXE!
+    bts dword [rdi + MSR_BITMAP_WRITE_HIGH_OFFSET], 0x80
+
+    ; --------------------------------------------------------------------------
+    ; 4. Commit Bitmap Physical Addresses & Enable Flags into Active VMCS
+    ; --------------------------------------------------------------------------
+    mov eax, VMCS_CTRL_IO_BITMAP_A          ; 0x00002000
+    mov rdx, IO_BITMAP_A_ADDRESS            ; 0x0000E000
+    vmwrite rax, rdx
+
+    mov eax, VMCS_CTRL_IO_BITMAP_B          ; 0x00002002
+    mov rdx, IO_BITMAP_B_ADDRESS            ; 0x0000F000
+    vmwrite rax, rdx
+
+    mov eax, VMCS_CTRL_MSR_BITMAP           ; 0x00002004
+    mov rdx, MSR_BITMAP_ADDRESS             ; 0x0000D000
+    vmwrite rax, rdx
+
+    ; Activate Bit 25 (Use I/O Bitmaps) & Bit 28 (Use MSR Bitmaps) in Primary Controls (0x4002)
+    mov eax, 0x00004002                     ; VMCS_PROCBASED_CTLS
+    vmread rdx, rax
+    or  edx, (VMCS_CTRL_CPU_EXEC_USE_IO_BITMAPS | VMCS_CTRL_CPU_EXEC_USE_MSR_BITMAPS)
+    vmwrite rax, rdx
 
 
 
