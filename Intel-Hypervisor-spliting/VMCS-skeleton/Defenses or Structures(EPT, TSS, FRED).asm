@@ -1,4 +1,5 @@
 [bits 64]
+; btw you need to check out the VMCS and adapt it into the defenses you doing here!
 
 ;-------------------------------------------------------------------------------------------------------------------------
 ;           System Physical Memory Map (4KB Aligned Bare-Metal Layout)
@@ -122,47 +123,18 @@ SGX_EPC_DATA_ADDRESS            EQU (MEM_SGX_EPC_BASE + 0x3000)    ; 0x80003000 
 ; ==============================================================================
 ;        EXTENDED INTERRUPT, FRED, TIMING & SYSTEM CONTROL MSRS (EQU)
 ; ==============================================================================
+; ------------------------------------------------------------------------------
+;    DIRECT FAST SYSTEM CALL PIPELINES (ZERO-INTERRUPT RING TRANSITIONS)
+; ------------------------------------------------------------------------------
 
-; ------------------------------------------------------------------------------
-; 1. INTEL FRED (Flexible Return & Event Delivery - Zero-IDT Ring 0 Interrupts)
-;    * Replaces legacy IDT/IRET with ultra-fast MSR-based ring transitions
-; ------------------------------------------------------------------------------
-IA32_FRED_RSP0                          EQU 0x000001CC ; [32-Bit PM: NO]  [R/W] Ring 0 Stack Pointer (Level 0)
-IA32_FRED_RSP1                          EQU 0x000001CD ; [32-Bit PM: NO]  [R/W] Ring 0 Stack Pointer (Level 1)
-IA32_FRED_RSP2                          EQU 0x000001CE ; [32-Bit PM: NO]  [R/W] Ring 0 Stack Pointer (Level 2)
-IA32_FRED_RSP3                          EQU 0x000001CF ; [32-Bit PM: NO]  [R/W] Ring 0 Stack Pointer (Level 3 / NMI)
-IA32_FRED_STKLVLS                       EQU 0x000001D0 ; [32-Bit PM: NO]  [R/W] Exception Stack Level Mapping
-IA32_FRED_SSP1                          EQU 0x000001D1 ; [32-Bit PM: NO]  [R/W] Shadow Stack Pointer (Level 1)
-IA32_FRED_SSP2                          EQU 0x000001D2 ; [32-Bit PM: NO]  [R/W] Shadow Stack Pointer (Level 2)
-IA32_FRED_SSP3                          EQU 0x000001D3 ; [32-Bit PM: NO]  [R/W] Shadow Stack Pointer (Level 3)
-IA32_FRED_CONFIG                        EQU 0x000001D4 ; [32-Bit PM: NO]  [R/W] FRED Entrypoint RIP & Config
-
-; ------------------------------------------------------------------------------
-; 2. REMAINING X2APIC PERFORMANCE & THERMAL LVT VECTORS
-;    * Essential to mask thermal/PMC interrupts so they never stall your core
-; ------------------------------------------------------------------------------
-IA32_X2APIC_VERSION                     EQU 0x00000803 ; [32-Bit PM: YES] [R/O] x2APIC Version & Max LVT Entries
-IA32_X2APIC_PPR                         EQU 0x0000080A ; [32-Bit PM: YES] [R/O] Processor Priority Register
-IA32_X2APIC_LDR                         EQU 0x0000080D ; [32-Bit PM: YES] [R/O] Logical Destination Register
-IA32_X2APIC_LVT_CMCI                    EQU 0x0000082F ; [32-Bit PM: YES] [R/W] LVT Corrected Machine Check IRQ
-IA32_X2APIC_LVT_THERMAL                 EQU 0x00000833 ; [32-Bit PM: YES] [R/W] LVT Thermal Sensor IRQ (Mask it!)
-IA32_X2APIC_LVT_PMI                     EQU 0x00000834 ; [32-Bit PM: YES] [R/W] LVT Performance Monitor IRQ (Mask it!)
-
-; ------------------------------------------------------------------------------
-; 3. HARDWARE CET (Control-Flow Enforcement: Shadow Stack + IBT)
-;    * Hard-locks return addresses and indirect jumps/calls in silicon
-; ------------------------------------------------------------------------------
-IA32_U_CET                              EQU 0x000006A0 ; [32-Bit PM: YES*] [R/W] User Mode CET Controls
-IA32_S_CET                              EQU 0x000006A2 ; [32-Bit PM: YES*] [R/W] Supervisor (Ring 0) CET Controls
-IA32_PL0_SSP                            EQU 0x000006A4 ; [32-Bit PM: YES*] [R/W] Ring 0 Shadow Stack Pointer
-IA32_INTERRUPT_SSP_TABLE_ADDR           EQU 0x000006A8 ; [32-Bit PM: NO]   [R/W] IST Shadow Stack Table Base
-
-; ------------------------------------------------------------------------------
-; 4. DIRECT FAST SYSTEM CALL PIPELINES (ZERO-INTERRUPT RING TRANSITIONS)
+;                           32 bit (protect mode)
 ; ------------------------------------------------------------------------------
 MSR_IA32_SYSENTER_CS                    EQU 0x00000174 ; [32-Bit PM: YES] [R/W] Fast SYSENTER Ring 0 CS
 MSR_IA32_SYSENTER_ESP                   EQU 0x00000175 ; [32-Bit PM: YES] [R/W] Fast SYSENTER Ring 0 Stack
 MSR_IA32_SYSENTER_EIP                   EQU 0x00000176 ; [32-Bit PM: YES] [R/W] Fast SYSENTER Ring 0 Entry
+
+;                           64 bit (long mode)
+; ------------------------------------------------------------------------------
 MSR_IA32_STAR                           EQU 0xC0000081 ; [32-Bit PM: NO]  [R/W] 64-Bit SYSCALL/SYSRET Selectors
 MSR_IA32_LSTAR                          EQU 0xC0000082 ; [32-Bit PM: NO]  [R/W] 64-Bit SYSCALL Target Entry RIP
 MSR_IA32_FMASK                          EQU 0xC0000084 ; [32-Bit PM: NO]  [R/W] 64-Bit SYSCALL RFLAGS Mask
@@ -2168,7 +2140,6 @@ IA32_FRED_SSP2                                  EQU 0x000001D2 ; Ring 2 Shadow S
 IA32_FRED_SSP3                                  EQU 0x000001D3 ; Ring 3 Shadow Stack Pointer (CET)
 IA32_FRED_CONFIG                                EQU 0x000001D4 ; FRED Entry Point Linear Address & Ring 3 Config
 IA32_FRED_SSP0                                  EQU 0x000001D5 ; Ring 0 Shadow Stack Pointer (Alias to IA32_PL0_SSP)
-IA32_FRED_CONFIG								EQU 0x000001D4 ; FRED Ring-0 Event Delivery Config
 
 ; --- CPUID & CR4 Activation Bitmasks ---
 CPUID_FRED_LEAF                                 EQU 0x00000007 ; CPUID Leaf 7
