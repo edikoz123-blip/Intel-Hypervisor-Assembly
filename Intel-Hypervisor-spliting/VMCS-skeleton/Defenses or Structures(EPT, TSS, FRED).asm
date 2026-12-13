@@ -771,84 +771,6 @@ gen_and_seal_silicon_key:
     vaesenc xmm1, xmm1, xmm0
     vinserti128 ymm0, ymm0, xmm1, 1         ; YMM0 = 256-Bit Silicon Chaos Key
 
-    ;                                       Key Locker Intel
-    ;-------------------------------------------------------------------------------------------------------------------------
-    CR4_KEY_LOCKER_BIT                      EQU (1 << 19)
-    MEM_KEYLOCKER_HANDLE_BASE               EQU 0x0002A000 ; 16B-aligned 64B Sealed Key Handle
-
-
-    ;-------------------------------------------------------------------------------------------------------------------------
-
-
-    ; 5. Seal Key Inside Intel Key Locker Hardware (if supported) & Destroy YMM0
-    mov eax, 7
-    xor ecx, ecx
-    cpuid
-    bt  ecx, 23                             ; Key Locker Supported?
-    jnc .kl_fallback_ymm0
-    mov eax, 0x19
-    xor ecx, ecx
-    cpuid
-    bt  ebx, 0                              ; AESKLE Supported?
-    jnc .kl_fallback_ymm0
-
-    mov rax, cr4
-    bts rax, 19                             ; Enable CR4.KL
-    mov cr4, rax
-
-    vextracti128 xmm2, ymm0, 1
-    vmovdqa xmm1, ymm0
-.iw0: rdseed rax
-    jnc .iw0
-.iw1: rdseed rdx
-    jnc .iw1
-    vmovq xmm0, rax
-    vpinsrq xmm0, xmm0, rdx, 1
-
-    mov eax, 0x00000001                     ; Hardware-randomized IWKey
-    loadiwkey xmm1, xmm0
-    jz  .kl_fallback_ymm0
-
-    ; Wrap a fresh 256-bit Data Key into 64B Handle
-.dk0: rdseed rax
-    jnc .dk0
-.dk1: rdseed rdx
-    jnc .dk1
-    vmovq xmm0, rax
-    vpinsrq xmm0, xmm0, rdx, 1
-.dk2: rdseed rax
-    jnc .dk2
-.dk3: rdseed rdx
-    jnc .dk3
-    vmovq xmm1, rax
-    vpinsrq xmm1, xmm1, rdx, 1
-
-    xor eax, eax
-    encodekey256 eax, eax
-
-    mov rdi, MEM_KEYLOCKER_HANDLE_BASE
-    vmovdqa [rdi + 0],  xmm0
-    vmovdqa [rdi + 16], xmm1
-    vmovdqa [rdi + 32], xmm2
-    vmovdqa [rdi + 48], xmm3
-
-    ; Destroy ALL raw key traces from registers!
-    vpxor ymm0, ymm0, ymm0
-    vpxor ymm1, ymm1, ymm1
-    vpxor ymm2, ymm2, ymm2
-    vpxor ymm3, ymm3, ymm3
-
-.kl_fallback_ymm0:
-    xor eax, eax
-    xor ebx, ebx
-    xor edx, edx
-    xor r12d, r12d
-    xor r13d, r13d
-    xor r14d, r14d
-    xor r15d, r15d
-
-
-
 ; ==============================================================================
 ; [15] INTEL TSX (RTM) ATOMIC HARDWARE TRANSACTION ENGINE (ZERO-STACK)
 ;      Purpose: Executes multi-core memory updates (e.g., EPT / Vault pointers)
@@ -1936,8 +1858,82 @@ times 4096 - ($ - enclave_secret_payload) db 0x90
 
 
 
+    ; it is without the keylocker because it was introduce on generation 11 while SGX got removed on 11 
+    ;                                       Key Locker Intel
+    ;-------------------------------------------------------------------------------------------------------------------------
+    CR4_KEY_LOCKER_BIT                      EQU (1 << 19)
+    MEM_KEYLOCKER_HANDLE_BASE               EQU 0x0002A000 ; 16B-aligned 64B Sealed Key Handle
 
 
+    ;-------------------------------------------------------------------------------------------------------------------------
+
+
+    ; 5. Seal Key Inside Intel Key Locker Hardware (if supported) & Destroy YMM0
+    mov eax, 7
+    xor ecx, ecx
+    cpuid
+    bt  ecx, 23                             ; Key Locker Supported?
+    jnc .kl_fallback_ymm0
+    mov eax, 0x19
+    xor ecx, ecx
+    cpuid
+    bt  ebx, 0                              ; AESKLE Supported?
+    jnc .kl_fallback_ymm0
+
+    mov rax, cr4
+    bts rax, 19                             ; Enable CR4.KL
+    mov cr4, rax
+
+    vextracti128 xmm2, ymm0, 1
+    vmovdqa xmm1, ymm0
+.iw0: rdseed rax
+    jnc .iw0
+.iw1: rdseed rdx
+    jnc .iw1
+    vmovq xmm0, rax
+    vpinsrq xmm0, xmm0, rdx, 1
+
+    mov eax, 0x00000001                     ; Hardware-randomized IWKey
+    loadiwkey xmm1, xmm0
+    jz  .kl_fallback_ymm0
+
+    ; Wrap a fresh 256-bit Data Key into 64B Handle
+.dk0: rdseed rax
+    jnc .dk0
+.dk1: rdseed rdx
+    jnc .dk1
+    vmovq xmm0, rax
+    vpinsrq xmm0, xmm0, rdx, 1
+.dk2: rdseed rax
+    jnc .dk2
+.dk3: rdseed rdx
+    jnc .dk3
+    vmovq xmm1, rax
+    vpinsrq xmm1, xmm1, rdx, 1
+
+    xor eax, eax
+    encodekey256 eax, eax
+
+    mov rdi, MEM_KEYLOCKER_HANDLE_BASE
+    vmovdqa [rdi + 0],  xmm0
+    vmovdqa [rdi + 16], xmm1
+    vmovdqa [rdi + 32], xmm2
+    vmovdqa [rdi + 48], xmm3
+
+    ; Destroy ALL raw key traces from registers!
+    vpxor ymm0, ymm0, ymm0
+    vpxor ymm1, ymm1, ymm1
+    vpxor ymm2, ymm2, ymm2
+    vpxor ymm3, ymm3, ymm3
+
+.kl_fallback_ymm0:
+    xor eax, eax
+    xor ebx, ebx
+    xor edx, edx
+    xor r12d, r12d
+    xor r13d, r13d
+    xor r14d, r14d
+    xor r15d, r15d
 
 
 
