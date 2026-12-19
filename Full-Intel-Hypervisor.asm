@@ -1,28 +1,148 @@
 [bits 64]
 [org 0x5000]  ;that document is the first so he the only one who have it! (for now Im going to put also MSR document)
-;-------------------------------------------------------------------------------------------------------------------------
-;                   System Physical Memory Map (4KB Aligned Bare-Metal Layout)
-;-------------------------------------------------------------------------------------------------------------------------
-;Memory Structure:
-MEM_HYPERVISOR_CODE_BASE                        EQU 0x00005000 ; 12KB: Hypervisor Core Code ([org 0x5000])
-MEM_VMXON_REGION_BASE                           EQU 0x00008000 ; 4KB:  VMXON Hardware Control Region
-MEM_VMCS_REGION_BASE                            EQU 0x00009000 ; 4KB:  Active Guest VMCS Region
-MEM_VMCS_SHADOW_BASE                            EQU 0x0000A000 ; 4KB:  Shadow VMCS Region (Nested VMX)
-MEM_GDT_TSS_BASE                                EQU 0x0000B000 ; 4KB:  Host GDT, TSS & Descriptor Pointers
-MEM_IDT_FRED_BASE                               EQU 0x0000C000 ; 4KB:  Host IDT / FRED Event Delivery Page
-MEM_MSR_BITMAP_BASE                             EQU 0x0000D000 ; 4KB:  MSR Permission Bitmap (Read/Write Traps)
-MEM_IO_BITMAP_A_BASE                            EQU 0x0000E000 ; 4KB:  I/O Port Bitmap A (Ports 0x0000 - 0x7FFF)
-MEM_IO_BITMAP_B_BASE                            EQU 0x0000F000 ; 4KB:  I/O Port Bitmap B (Ports 0x8000 - 0xFFFF)
-MEM_EPT_TABLES_BASE                             EQU 0x00011000 ; 60KB: EPT PML4, PDPT, and 10x PD Array
-MEM_GPT_TABLES_BASE                             EQU 0x00021000 ; 20KB: Guest Page Tables (PML4, PDPT, PD, PT)
-MEM_IOMMU_APIC_BASE                             EQU 0x00095000 ; 20KB: VT-d Root/Context + Virtual-APIC Page
+
+; ==============================================================================
+;           SYSTEM PHYSICAL MEMORY MAP (4KB ALIGNED BARE-METAL LAYOUT)
+; ==============================================================================
+; Legend:
+;   * Strictly non-overlapping, 4KB page-aligned physical layout.
+;   * Low Memory (0x00005000 - 0x00099FFF): Host Exclusive (Unmapped in Guest EPT).
+;   * High Memory (0x80000000+): Hardware-Encrypted SGX EPC Vault (PRMRR).
+; ==============================================================================
+
+; ==============================================================================
+;        TIER 1: LOW CONVENTIONAL RAM — HYPERVISOR CORE & HARDWARE BITMAPS
+;        (0x00005000 - 0x0007FFFF | Spaced 16KB-32KB Apart | Below EBDA 0x80000)
+; ==============================================================================
+
+; --- 1. Hypervisor Core Code (64KB Dedicated) ---
+MEM_HYPERVISOR_CODE_BASE        EQU 0x00005000 ; 64KB (0x05000 - 0x14FFF): Hypervisor Core Code ([org 0x5000])
+
+; --- 2. VMX Hardware Control Regions (16KB Slot Each = 4KB Active + 12KB Buffer) ---
+MEM_VMXON_REGION_BASE           EQU 0x00018000 ; 16KB Slot (0x18000 - 0x1BFFF): 4KB VMXON + 12KB Guard Buffer
+MEM_VMCS_REGION_BASE            EQU 0x0001C000 ; 16KB Slot (0x1C000 - 0x1FFFF): 4KB Guest VMCS + 12KB Guard Buffer
+MEM_VMCS_SHADOW_BASE            EQU 0x00020000 ; 16KB Slot (0x20000 - 0x23FFF): 4KB Shadow VMCS + 12KB Guard Buffer
+
+; --- 3. Descriptors & Event Delivery (16KB Slot Each = 4KB Active + 12KB Buffer) ---
+MEM_GDT_TSS_BASE                EQU 0x00024000 ; 16KB Slot (0x24000 - 0x27FFF): Host GDT, TSS & Descriptor Pointers
+MEM_IDT_FRED_BASE               EQU 0x00028000 ; 16KB Slot (0x28000 - 0x2BFFF): Host IDT / FRED Event Delivery Page
+
+; --- 4. Permission Bitmaps & MSR Swap Lists (16KB Slot Each) ---
+MEM_MSR_BITMAP_BASE             EQU 0x0002C000 ; 16KB Slot (0x2C000 - 0x2FFFF): 4KB MSR Bitmap + 12KB Guard Buffer
+MEM_IO_BITMAP_A_BASE            EQU 0x00030000 ; 16KB Slot (0x30000 - 0x33FFF): 4KB I/O Bitmap A + 12KB Guard Buffer
+MEM_IO_BITMAP_B_BASE            EQU 0x00034000 ; 16KB Slot (0x34000 - 0x37FFF): 4KB I/O Bitmap B + 12KB Guard Buffer
+MEM_VMCS_MSR_LISTS_BASE         EQU 0x00038000 ; 16KB Slot (0x38000 - 0x3BFFF): VM-Entry / VM-Exit MSR Lists
+
+; --- 5. Hardware Cryptography: SGX Staging & Key Locker (32KB + 16KB Slots) ---
+MEM_SGX_STAGING_BASE            EQU 0x00040000 ; 32KB Slot (0x40000 - 0x47FFF): 20KB SGX Staging + 12KB Guard Buffer
+MEM_KEYLOCKER_HANDLE_BASE       EQU 0x00048000 ; 16KB Slot (0x48000 - 0x4BFFF): Sealed Key Handle(s) + Guard Buffer
+
+; --- 6. VT-d IOMMU & Virtual-APIC Hardware Region (32KB Slot) ---
+MEM_IOMMU_APIC_BASE             EQU 0x00050000 ; 32KB Slot (0x50000 - 0x57FFF): 20KB IOMMU/APIC + 12KB Guard Buffer
+
+; --- 7. Low Host Scratch Pool (160KB Clean Conventional RAM) ---
+MEM_HOST_LOW_SCRATCH_BASE       EQU 0x00058000 ; 160KB (0x58000 - 0x7FFFF): Free Low Conventional RAM Pool
+
+; ==============================================================================
+;        TIER 2: DEDICATED RING -1 BLOCKS — TRANSLATION TABLES & STACKS
+;        (0x00100000 - 0x013FFFFF | 1MB - 20MB | Completely Unmapped in EPT)
+; ==============================================================================
+
+; --- 8. Host, Extended & Guest Page Tables (3MB / 6MB / 6MB Dedicated Blocks) ---
+MEM_HOST_PT_BASE                EQU 0x00100000 ; 3MB Block (0x00100000 - 0x003FFFFF): Host Page Tables (VMCS_HOST_CR3)
+MEM_EPT_TABLES_BASE             EQU 0x00400000 ; 6MB Block (0x00400000 - 0x009FFFFF): EPT Tables + Guard Page + 4KB Splits
+MEM_GPT_TABLES_BASE             EQU 0x00A00000 ; 6MB Block (0x00A00000 - 0x00FFFFFF): Guest Page Tables (VMCS_GUEST_CR3)
+
+; --- 9. CET Shadow Stacks & FRED Event Stacks (4MB Dedicated Block) ---
+MEM_CET_FRED_STACKS_BASE        EQU 0x01000000 ; 4MB Block (0x01000000 - 0x013FFFFF): CET SSPs (D=1,W=0) & FRED RSPs
+
+; --- 10. Guest Physical RAM Base (20MB+) ---
+MEM_Mapping_Digital             EQU 0x01400000 ; 20MB+ (0x01400000+): Guest Physical RAM Mapping Base
+
+; --- 11. Silicon-Encrypted SGX EPC / PRMRR Vault (High Physical Memory) ---
+MEM_SGX_EPC_BASE                EQU 0x80000000 ; 16KB (0x80000000 - 0x80003FFF): Encrypted EPC Region (PRMRR Base)
+
+; ==============================================================================
+;        OFFSET-BASED STRUCTURAL LAYOUT (CALCULATED AT ASSEMBLE-TIME)
+; ==============================================================================
+
+; --- 1. Host GDT, TSS & Descriptor Pointers (Anchored to MEM_GDT_TSS_BASE = 0x24000) ---
+GDT_BASE_ADDRESS                EQU (MEM_GDT_TSS_BASE + 0x0000) ; 0x00024000 (64-Bit GDT)
+TSS_BASE_ADDRESS                EQU (MEM_GDT_TSS_BASE + 0x0100) ; 0x00024100 (64-Bit TSS)
+GDTR_POINTER_ADDRESS            EQU (MEM_GDT_TSS_BASE + 0x0200) ; 0x00024200 (10-Byte GDTR)
+IDTR_POINTER_ADDRESS            EQU (MEM_GDT_TSS_BASE + 0x0210) ; 0x00024210 (10-Byte IDTR)
+
+; --- 2. Host IDT & FRED Event Delivery (Anchored to MEM_IDT_FRED_BASE = 0x28000) ---
+IDT_BASE_ADDRESS                EQU (MEM_IDT_FRED_BASE + 0x0000); 0x00028000 - 0x00028FFF (256 * 16B)
+
+; --- 3. MSR & I/O Permission Bitmaps (Anchored to 0x2C000 - 0x34000) ---
+MSR_BITMAP_ADDRESS              EQU (MEM_MSR_BITMAP_BASE  + 0x0000) ; 0x0002C000
+IO_BITMAP_A_ADDRESS             EQU (MEM_IO_BITMAP_A_BASE + 0x0000) ; 0x00030000
+IO_BITMAP_B_ADDRESS             EQU (MEM_IO_BITMAP_B_BASE + 0x0000) ; 0x00034000
+
+; --- 4. VMCS Auto-MSR Swap Lists (Anchored to MEM_VMCS_MSR_LISTS_BASE = 0x38000) ---
+VMCS_EXIT_MSR_STORE_ADDR        EQU (MEM_VMCS_MSR_LISTS_BASE + 0x0000) ; 0x00038000 (16B-aligned)
+VMCS_EXIT_MSR_LOAD_ADDR         EQU (MEM_VMCS_MSR_LISTS_BASE + 0x0100) ; 0x00038100 (16B-aligned: Host CLOS 0)
+VMCS_ENTRY_MSR_LOAD_ADDR        EQU (MEM_VMCS_MSR_LISTS_BASE + 0x0200) ; 0x00038200 (16B-aligned: Guest CLOS 1)
+
+; --- 5. SGX Host Staging Structures (Anchored to MEM_SGX_STAGING_BASE = 0x40000) ---
+SGX_PAGEINFO_ADDRESS            EQU (MEM_SGX_STAGING_BASE + 0x0000) ; 0x00040000 (32B-aligned PAGEINFO)
+SGX_SECINFO_ADDRESS             EQU (MEM_SGX_STAGING_BASE + 0x0040) ; 0x00040040 (64B-aligned SECINFO)
+SGX_SECS_TEMPLATE_ADDRESS       EQU (MEM_SGX_STAGING_BASE + 0x1000) ; 0x00041000 (Strictly 4KB-aligned SECS)
+SGX_TCS_TEMPLATE_ADDRESS        EQU (MEM_SGX_STAGING_BASE + 0x2000) ; 0x00042000 (Strictly 4KB-aligned TCS)
+SGX_SIGSTRUCT_ADDRESS           EQU (MEM_SGX_STAGING_BASE + 0x3000) ; 0x00043000 (Strictly 4KB-aligned 1808B)
+SGX_EINITTOKEN_ADDRESS          EQU (MEM_SGX_STAGING_BASE + 0x4000) ; 0x00044000 (Strictly 512B-aligned 304B)
+
+; --- 6. Intel Key Locker Sealed Handles (Anchored to MEM_KEYLOCKER_HANDLE_BASE = 0x48000) ---
+KL_SEALED_HANDLE_0_ADDRESS      EQU (MEM_KEYLOCKER_HANDLE_BASE + 0x0000) ; 0x00048000 (64B Handle #0)
+KL_SEALED_HANDLE_1_ADDRESS      EQU (MEM_KEYLOCKER_HANDLE_BASE + 0x0040) ; 0x00048040 (64B Handle #1)
+
+; --- 7. VT-d IOMMU & Virtual-APIC (Anchored to MEM_IOMMU_APIC_BASE = 0x50000) ---
+IOMMU_ROOT_TABLE_ADDRESS        EQU (MEM_IOMMU_APIC_BASE + 0x0000) ; 0x00050000
+IOMMU_CONTEXT_TABLE_ADDRESS     EQU (MEM_IOMMU_APIC_BASE + 0x1000) ; 0x00051000
+VIRTUAL_APIC_PAGE_ADDRESS       EQU (MEM_IOMMU_APIC_BASE + 0x2000) ; 0x00052000
+APIC_ACCESS_PAGE_ADDRESS        EQU (MEM_IOMMU_APIC_BASE + 0x3000) ; 0x00053000
+POSTED_INTERRUPT_DESC_ADDRESS   EQU (MEM_IOMMU_APIC_BASE + 0x4000) ; 0x00054000
+
+; --- 8. Host Page Tables - VMCS_HOST_CR3 (Anchored to MEM_HOST_PT_BASE = 0x00100000) ---
+HOST_PML4_BASE_ADDRESS          EQU (MEM_HOST_PT_BASE + 0x0000)    ; 0x00100000
+HOST_PDPT_BASE_ADDRESS          EQU (MEM_HOST_PT_BASE + 0x1000)    ; 0x00101000
+HOST_PD_BASE_ADDRESS            EQU (MEM_HOST_PT_BASE + 0x2000)    ; 0x00102000
+HOST_PT_CET_BASE_ADDRESS        EQU (MEM_HOST_PT_BASE + 0x3000)    ; 0x00103000 (4KB PTs for CET D=1,W=0 pages)
+
+; --- 9. EPT - Extended Page Tables (Anchored to MEM_EPT_TABLES_BASE = 0x00400000) ---
+EPT_PML4_BASE_ADDRESS           EQU (MEM_EPT_TABLES_BASE + 0x0000) ; 0x00400000
+EPT_PDPT_BASE_ADDRESS           EQU (MEM_EPT_TABLES_BASE + 0x1000) ; 0x00401000
+EPT_PD_ARRAY_START              EQU (MEM_EPT_TABLES_BASE + 0x2000) ; 0x00402000 - 0x0040BFFF (10x PD)
+EPT_GUARD_PAGE_ADDRESS          EQU (MEM_EPT_TABLES_BASE + 0xF000) ; 0x0040F000 (4KB Alignment Guard Page)
+EPT_4KB_SPLIT_POOL_START        EQU (MEM_EPT_TABLES_BASE + 0x10000); 0x00410000 - 0x009FFFFF (~5.9MB 4KB PT Pool)
+
+; --- 10. GPT - Guest Page Tables (Anchored to MEM_GPT_TABLES_BASE = 0x00A00000) ---
+GPT_PML4_BASE_ADDRESS           EQU (MEM_GPT_TABLES_BASE + 0x0000) ; 0x00A00000
+GPT_PDPT_BASE_ADDRESS           EQU (MEM_GPT_TABLES_BASE + 0x1000) ; 0x00A01000
+GPT_PD_BASE_ADDRESS             EQU (MEM_GPT_TABLES_BASE + 0x2000) ; 0x00A02000
+GPT_PT_BASE_ADDRESS             EQU (MEM_GPT_TABLES_BASE + 0x3000) ; 0x00A03000
+GPT_EXPANSION_POOL_START        EQU (MEM_GPT_TABLES_BASE + 0x4000) ; 0x00A04000 - 0x00FFFFFF (~5.98MB GPT Pool)
+
+; --- 11. CET Shadow Stacks & FRED Stacks (Anchored to MEM_CET_FRED_STACKS_BASE = 0x01000000) ---
+CET_PL0_SSP_BASE_ADDRESS        EQU (MEM_CET_FRED_STACKS_BASE + 0x0000) ; 0x01000000 (4KB PL0 Shadow Stack)
+CET_PL1_SSP_BASE_ADDRESS        EQU (MEM_CET_FRED_STACKS_BASE + 0x2000) ; 0x01002000 (4KB PL1 + 4KB Guard @ 0x1000)
+CET_PL2_SSP_BASE_ADDRESS        EQU (MEM_CET_FRED_STACKS_BASE + 0x4000) ; 0x01004000 (4KB PL2 + 4KB Guard @ 0x3000)
+CET_PL3_SSP_BASE_ADDRESS        EQU (MEM_CET_FRED_STACKS_BASE + 0x6000) ; 0x01006000 (4KB PL3 + 4KB Guard @ 0x5000)
+FRED_RSP0_STACK_ADDRESS         EQU (MEM_CET_FRED_STACKS_BASE + 0x8000) ; 0x01008000 (4KB FRED Ring 0 Stack)
+FRED_RSP1_STACK_ADDRESS         EQU (MEM_CET_FRED_STACKS_BASE + 0xA000) ; 0x0100A000 (4KB FRED Level 1 Stack)
+FRED_RSP2_STACK_ADDRESS         EQU (MEM_CET_FRED_STACKS_BASE + 0xC000) ; 0x0100C000 (4KB FRED Level 2 Stack)
+FRED_RSP3_STACK_ADDRESS         EQU (MEM_CET_FRED_STACKS_BASE + 0xE000) ; 0x0100E000 (4KB FRED Level 3 Stack)
+
+; --- 12. Hardware-Encrypted SGX EPC Pages (Anchored to MEM_SGX_EPC_BASE = 0x80000000) ---
+SGX_EPC_SECS_ADDRESS            EQU (MEM_SGX_EPC_BASE + 0x0000)    ; 0x80000000 (4KB Encrypted SECS)
+SGX_EPC_TCS_ADDRESS             EQU (MEM_SGX_EPC_BASE + 0x1000)    ; 0x80001000 (4KB Encrypted TCS)
+SGX_EPC_CODE_ADDRESS            EQU (MEM_SGX_EPC_BASE + 0x2000)    ; 0x80002000 (4KB Encrypted Code)
+SGX_EPC_DATA_ADDRESS            EQU (MEM_SGX_EPC_BASE + 0x3000)    ; 0x80003000 (4KB Encrypted Vault)
 ;-------------------------------------------------------------------------------------------------------------------------
 ; Unified Architecture File — Consolidated into modular blocks for maximum clarity, strict alignment, and easy navigation.
 ; Enjoy exploring the codebase — built to be as clean and resilient as possible.
-; ------------------------------------------------------------------------------------------------------------------------
-
-
-
+;------------------------------------------------------------------------------------------------------------------------
 
 
 
@@ -186,6 +306,8 @@ DEBUGCTL_CLEAN_ZERO             EQU 0x00000000  ; 0 = Disable LBR, BTS, TR (Zero
 ; ==============================================================================
 
 apply_cpu_speed_laws:
+    cli
+
     mov eax, 1
     cpuid
     mov r8d, edx                    ; R8[31:0]  = Leaf 1 EDX
@@ -1146,6 +1268,41 @@ apply_hw_defenses_and_vmx:
 ; will be easier for you.
 
 
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
 ;-------------------------------------------------------------------------------------------------------------------------
 ;                   VMXON & VMCS Regions (Hypervisor Core Control Structures)
 ;-------------------------------------------------------------------------------------------------------------------------
@@ -1172,6 +1329,11 @@ CR0_MP_BIT                                      EQU (1 << 1)   ; Bit 1:  Monitor
 CR0_NE_BIT                                      EQU (1 << 5)   ; Bit 5:  Numeric Error (Mandatory for VMXON)
 CR0_WP_BIT                                      EQU (1 << 16)  ; Bit 16: Write Protect (Blocks Ring 0 Write to Read-Only Pages)
 CR0_PG_BIT                                      EQU (1 << 31)  ; Bit 31: Paging Enable
+CR0_EM_BIT                                      EQU (1 << 2)   ; Bit 2: Emulation (0 = Hardware FPU present, required for VMX and SSE)
+CR0_NW_BIT                                      EQU (1 << 29)  ; Bit 29: Not Write-Through (0 = Write-Back caching enabled)
+CR0_CD_BIT                                      EQU (1 << 30)  ; Bit 30: Cache Disable (0 = Processor caches enabled)
+
+
 
 ; --- CR4 Security & VMX Hardening Bits ---
 CR4_PAE_BIT                                     EQU (1 << 5)   ; Bit 5:  Physical Address Extension (Mandatory for 64-Bit)
@@ -1183,6 +1345,7 @@ CR4_SMEP_BIT                                    EQU (1 << 20)  ; Bit 20: Supervi
 CR4_SMAP_BIT                                    EQU (1 << 21)  ; Bit 21: Supervisor Mode Access Prevention (Blocks Ring 0 Read/Write of User Pages)
 CR4_CET_BIT                                     EQU (1 << 23)  ; Bit 23: Control-Flow Enforcement Technology Enable
 CR4_FRED_BIT                                    EQU (1 << 32)  ; Bit 32: Flexible Return and Event Delivery Enable
+
 
 ;Only if you want you can use them I dont use them but Im keeping them here whether you need them
 ; --- VMX Fixed Control Register Constraints MSRs ---
@@ -1204,17 +1367,46 @@ MSR_IA32_VMX_CR4_FIXED1                         EQU 0x00000489 ; Bits Allowed to
 ;The code structure:
 
 Start_VMX_Activation:
-    cli
 
-    ; 1. Enable Protection & VMX Bits in CR0 & CR4
-    mov rsp, 0x100000
-    mov rax, cr0
-    or  eax, (CR0_PE_BIT | CR0_MP_BIT | CR0_NE_BIT | CR0_WP_BIT | CR0_PG_BIT)
-    mov cr0, rax
+  mov rax, cr0
+  mov rcx, (CR0_PE_BIT | CR0_MP_BIT | CR0_NE_BIT | CR0_WP_BIT | CR0_PG_BIT)
+  or  rax, rcx                                     ; Use 64-bit register since bit 31 (PG) overflows signed 32-bit immediate
+  mov rcx, ~(CR0_EM_BIT | CR0_CD_BIT | CR0_NW_BIT)
+  and rax, rcx                                     ; Ensure FPU emulation and cache disable bits are clear
+  mov rbx, rax                                     ; Save desired CR0 value in RBX
 
-    mov rax, cr4
-    or  rax, (CR4_PAE_BIT | CR4_PGE_BIT | CR4_OSFXSR_BIT | CR4_OSXMMEXCPT_BIT | CR4_VMXE_BIT | CR4_SMEP_BIT | CR4_SMAP_BIT | CR4_CET_BIT)
-    mov cr4, rax
+  mov ecx, 0x00000486                              ; MSR_IA32_VMX_CR0_FIXED0
+  rdmsr
+  shl rdx, 32
+  or  rax, rdx
+  or  rbx, rax                                     ; Set bits required to be 1 by VMX
+
+  mov ecx, 0x00000487                              ; MSR_IA32_VMX_CR0_FIXED1
+  rdmsr
+  shl rdx, 32
+  or  rax, rdx
+  and rbx, rax                                     ; Clear bits required to be 0 by VMX
+  mov cr0, rbx
+
+  ; 2. Configure CR4 (Enable VMX, SMEP, SMAP, CET - Masked by Hardware Capabilities)
+  mov rax, cr4
+  or  rax, (CR4_PAE_BIT | CR4_PGE_BIT | CR4_OSFXSR_BIT | CR4_OSXMMEXCPT_BIT | \
+            CR4_VMXE_BIT | CR4_SMEP_BIT | CR4_SMAP_BIT | CR4_CET_BIT)
+  mov rbx, rax                                     ; Save desired CR4 value in RBX
+
+  mov ecx, 0x00000488                              ; MSR_IA32_VMX_CR4_FIXED0
+  rdmsr
+  shl rdx, 32
+  or  rax, rdx
+  or  rbx, rax                                     ; Set bits required to be 1 by VMX
+
+  mov ecx, 0x00000489                              ; MSR_IA32_VMX_CR4_FIXED1
+  rdmsr
+  shl rdx, 32
+  or  rax, rdx
+  and rbx, rax                                     ; Mask against supported hardware bits (prevents #GP on CET/SMAP)
+  mov cr4, rbx
+
 
     ; 2. Zero-Out 4KB VMXON & VMCS Regions
     cld
@@ -1256,7 +1448,6 @@ Start_VMX_Activation:
     vmclear qword [abs 0x7FF8]
     vmptrld qword [abs 0x7FF8]
     ;abs = absloute 
-
 
 
 ;                                             Host Mode
@@ -1419,17 +1610,22 @@ setup_host_state:
 
     ;                      it is going to get delete after I finish the first test and see everything working 
     ;-------------------------------------------------------------------------------------------------------------------------
+
     mov rax, VMCS_HOST_TR_BASE
-    mov rbx, 0x000000000000B100                     ; TSS_BASE_ADDRESS (Canonical 64-bit)
+    mov rbx, 0x0000B100                             ; TSS_BASE_ADDRESS (From Memory Map)
     vmwrite rax, rbx
 
-    mov rax, VMCS_HOST_GDTR_BASE
-    mov rbx, 0x000000000000B000                     ; MEM_GDT_TSS_BASE (Canonical 64-bit)
-    vmwrite rax, rbx
+    ; Read GDTR Base using Memory Map pointer (Zero-Stack)
+    sgdt [abs GDTR_POINTER_ADDRESS]                  ; Stores 10-byte GDTR at 0x00024200
+    mov rdx, [abs GDTR_POINTER_ADDRESS + 2]          ; Load 64-bit GDT Base Address
+    mov eax, VMCS_HOST_GDTR_BASE                     ; 0x00006C0C
+    vmwrite rax, rdx
 
-    mov rax, VMCS_HOST_IDTR_BASE
-    mov rbx, 0x000000000000C000                     ; MEM_IDT_FRED_BASE (Canonical 64-bit)
-    vmwrite rax, rbx
+    ; Read IDTR Base using Memory Map pointer (Zero-Stack)
+    sidt [abs IDTR_POINTER_ADDRESS]                  ; Stores 10-byte IDTR at 0x00024210
+    mov rdx, [abs IDTR_POINTER_ADDRESS + 2]          ; Load 64-bit IDT Base Address
+    mov eax, VMCS_HOST_IDTR_BASE                     ; 0x00006C0E
+    vmwrite rax, rdx
 
     ;-------------------------------------------------------------------------------------------------------------------------
 
@@ -1438,11 +1634,11 @@ setup_host_state:
     vmwrite rax, rbx
 
     mov rax, VMCS_HOST_SYSENTER_EIP
-    mov rbx, Handler_Hypervisor
+    xor ebx, ebx
     vmwrite rax, rbx
 
     mov rax, VMCS_HOST_RSP
-    mov rbx, 0x00200000                         ; Hypervisor Clean Stack Top
+    mov rbx, Handler_Hypervisor                         ; Hypervisor Clean Stack Top
     vmwrite rax, rbx
 
     ; VMCS_HOST_RIP (0x6C16) -> Point to Handler-Intel.asm Entry Address on file Handler-Intel.asm
@@ -1480,17 +1676,17 @@ VMCS_GUEST_CS_LIMIT                             EQU 0x00004802 ; Guest CS Segmen
 VMCS_GUEST_SS_LIMIT                             EQU 0x00004804 ; Guest SS Segment Limit
 VMCS_GUEST_DS_LIMIT                             EQU 0x00004806 ; Guest DS Segment Limit
 VMCS_GUEST_FS_LIMIT                             EQU 0x00004808 ; Guest FS Segment Limit
-VMCS_GUEST_GS_LIMIT                             EQU 0x0000480A ; Guest GS Segment Limit (Added)
-VMCS_GUEST_LDTR_LIMIT                           EQU 0x0000480C ; Guest LDTR Segment Limit (Added)
-VMCS_GUEST_TR_LIMIT                             EQU 0x0000480E ; Guest TR Segment Limit (Fixed from 0x481C)
-VMCS_GUEST_GDTR_LIMIT                           EQU 0x00004810 ; Guest GDTR Limit (Added)
-VMCS_GUEST_IDTR_LIMIT                           EQU 0x00004812 ; Guest IDTR Limit (Added)
-VMCS_GUEST_ES_ACCESS_RIGHTS                     EQU 0x00004814 ; Guest ES Access Rights (Added)
-VMCS_GUEST_CS_ACCESS_RIGHTS                     EQU 0x00004816 ; Guest CS Access Rights (Added)
-VMCS_GUEST_SS_ACCESS_RIGHTS                     EQU 0x00004818 ; Guest SS Access Rights (Added)
-VMCS_GUEST_DS_ACCESS_RIGHTS                     EQU 0x0000481A ; Guest DS Access Rights (Added)
-VMCS_GUEST_FS_ACCESS_RIGHTS                     EQU 0x0000481C ; Guest FS Access Rights (Added)
-VMCS_GUEST_GS_ACCESS_RIGHTS                     EQU 0x0000481E ; Guest GS Access Rights (Added)
+VMCS_GUEST_GS_LIMIT                             EQU 0x0000480A ; Guest GS Segment Limit
+VMCS_GUEST_LDTR_LIMIT                           EQU 0x0000480C ; Guest LDTR Segment Limit
+VMCS_GUEST_TR_LIMIT                             EQU 0x0000480E ; Guest TR Segment Limit
+VMCS_GUEST_GDTR_LIMIT                           EQU 0x00004810 ; Guest GDTR Limit
+VMCS_GUEST_IDTR_LIMIT                           EQU 0x00004812 ; Guest IDTR Limit
+VMCS_GUEST_ES_ACCESS_RIGHTS                     EQU 0x00004814 ; Guest ES Access Rights
+VMCS_GUEST_CS_ACCESS_RIGHTS                     EQU 0x00004816 ; Guest CS Access Rights
+VMCS_GUEST_SS_ACCESS_RIGHTS                     EQU 0x00004818 ; Guest SS Access Rights
+VMCS_GUEST_DS_ACCESS_RIGHTS                     EQU 0x0000481A ; Guest DS Access Rights
+VMCS_GUEST_FS_ACCESS_RIGHTS                     EQU 0x0000481C ; Guest FS Access Rights
+VMCS_GUEST_GS_ACCESS_RIGHTS                     EQU 0x0000481E ; Guest GS Access Rights
 VMCS_GUEST_LDTR_ACCESS_RIGHTS                   EQU 0x00004820 ; Guest LDTR Access Rights
 VMCS_GUEST_TR_ACCESS_RIGHTS                     EQU 0x00004822 ; Guest TR Access Rights
 VMCS_GUEST_INTERRUPTIBILITY_STATE               EQU 0x00004824 ; Guest Interruptibility State
@@ -1511,8 +1707,8 @@ VMCS_GUEST_PDPTE0                               EQU 0x0000280A ; Guest PDPTE0 (F
 VMCS_GUEST_PDPTE1                               EQU 0x0000280C ; Guest PDPTE1
 VMCS_GUEST_PDPTE2                               EQU 0x0000280E ; Guest PDPTE2
 VMCS_GUEST_PDPTE3                               EQU 0x00002810 ; Guest PDPTE3
-VMCS_GUEST_IA32_BNDCFGS                         EQU 0x00002812 ; Guest IA32_BNDCFGS (Corrected from 0x682C)
-VMCS_GUEST_IA32_RTIT_CTL                        EQU 0x00002814 ; Guest IA32_RTIT_CTL (Corrected from 0x682E)
+VMCS_GUEST_IA32_BNDCFGS                         EQU 0x00002812 ; Guest IA32_BNDCFGS
+VMCS_GUEST_IA32_RTIT_CTL                        EQU 0x00002814 ; Guest IA32_RTIT_CTL
 VMCS_GUEST_IA32_LBR_CTL                         EQU 0x00002816 ; Guest IA32_LBR_CTL
 VMCS_GUEST_IA32_PKRS                            EQU 0x00002818 ; Guest IA32_PKRS (Supervisor Protection Keys)
 
@@ -1520,7 +1716,7 @@ VMCS_GUEST_IA32_PKRS                            EQU 0x00002818 ; Guest IA32_PKRS
 ; 4. Natural-Width Guest-State Fields (Control Registers, Bases, RSP, RIP, RFLAGS)
 ; ------------------------------------------------------------------------------
 VMCS_GUEST_CR0                                  EQU 0x00006800 ; Guest CR0
-VMCS_GUEST_CR3                                  EQU 0x00006802 ; Guest CR3
+VMCS_GUEST_CR3                                  EQU 0x00006802 ; Guest CR3 (Guest Page Tables)
 VMCS_GUEST_CR4                                  EQU 0x00006804 ; Guest CR4
 VMCS_GUEST_ES_BASE                              EQU 0x00006806 ; Guest ES Base Address
 VMCS_GUEST_CS_BASE                              EQU 0x00006808 ; Guest CS Base Address
@@ -1540,14 +1736,13 @@ VMCS_GUEST_PENDING_DEBUG_EXCEPTIONS             EQU 0x00006822 ; Guest Pending D
 VMCS_GUEST_SYSENTER_ESP                         EQU 0x00006824 ; Guest IA32_SYSENTER_ESP
 VMCS_GUEST_SYSENTER_EIP                         EQU 0x00006826 ; Guest IA32_SYSENTER_EIP
 
-
 ;-------------------------------------------------------------------------------------------------------------------------
 ;                               The code starting here for the Guest Mode
 ;-------------------------------------------------------------------------------------------------------------------------
-; rax = The Field
-; rbx = The bits into the Field
-; rcx = counter / MSR Index
-; rdx = data (High 32-bits from RDMSR)
+; rax = VMCS Field Encoding
+; rbx = Value / Bitmask
+; rcx = MSR Index
+; rdx = MSR High 32-Bits
 ;-------------------------------------------------------------------------------------------------------------------------
 setup_guest_state:
     ; ==========================================================================
@@ -1570,7 +1765,7 @@ setup_guest_state:
     mov rax, VMCS_GUEST_GS_SELECTOR
     vmwrite rax, rbx
 
-    xor rbx, rbx
+    xor ebx, ebx
     mov rax, VMCS_GUEST_LDTR_SELECTOR
     vmwrite rax, rbx                                ; LDTR Unused (0)
 
@@ -1578,7 +1773,7 @@ setup_guest_state:
     mov rbx, 0x0018                                 ; 64-Bit Guest TSS Selector (Must be non-zero)
     vmwrite rax, rbx
 
-    xor rbx, rbx
+    xor ebx, ebx
     mov rax, VMCS_GUEST_INTERRUPT_STATUS
     vmwrite rax, rbx
 
@@ -1615,7 +1810,7 @@ setup_guest_state:
     mov rbx, 0x00000FFF
     vmwrite rax, rbx
 
-    ; --- Access Rights (Crucial for Intel VMLAUNCH Checks!) ---
+    ; --- Access Rights (Mandatory Valid Descriptors for VMLAUNCH) ---
     mov rax, VMCS_GUEST_CS_ACCESS_RIGHTS
     mov rbx, 0x0000A09B                             ; 64-Bit Code: Present, Ring 0, Exec/Read, L=1, D=0, G=1
     vmwrite rax, rbx
@@ -1640,7 +1835,7 @@ setup_guest_state:
     mov rbx, 0x0000008B                             ; 64-Bit Busy TSS: Present, Ring 0, Type=11 (0xB)
     vmwrite rax, rbx
 
-    xor rbx, rbx
+    xor ebx, ebx
     mov rax, VMCS_GUEST_INTERRUPTIBILITY_STATE
     vmwrite rax, rbx
     mov rax, VMCS_GUEST_ACTIVITY_STATE
@@ -1657,7 +1852,7 @@ setup_guest_state:
     mov rbx, 0xFFFFFFFFFFFFFFFF                     ; Mandatory -1 when VMCS Shadowing is not linked
     vmwrite rax, rbx
 
-    xor rbx, rbx
+    xor ebx, ebx
     mov rax, VMCS_GUEST_DEBUGCTL
     vmwrite rax, rbx
 
@@ -1680,18 +1875,30 @@ setup_guest_state:
     ; ==========================================================================
     ; 4. Natural-Width Guest-State Fields (Control Registers, Bases, RSP, RIP, RFLAGS)
     ; ==========================================================================
-    mov rax, VMCS_GUEST_CR0                         ; Yeah I absolutely dont care if the hackers going to know my CR0 or cr4 or the defenses
-                                                    ; I count strong defenses by their ability that everything is already in the table
-                                                    ; and it is still so hard to breach in
+    mov rax, VMCS_GUEST_CR0
     mov rbx, cr0
     vmwrite rax, rbx
 
     mov rax, VMCS_GUEST_CR3
-    mov rbx, cr3                                    ; Temporary: Share Host Page Tables for 1st QEMU Test
+    mov rbx, GPT_PML4_BASE_ADDRESS                  ; 0x00A00000 (Dedicated Guest Page Tables)
     vmwrite rax, rbx
 
-    mov rax, VMCS_GUEST_CR4
-    mov rbx, cr4
+   mov rax, VMCS_GUEST_CR4
+    mov rbx, (CR4_PAE_BIT | CR4_PGE_BIT | CR4_OSFXSR_BIT | CR4_OSXMMEXCPT_BIT | CR4_VMXE_BIT)
+
+    mov ecx, 0x00000488                              ; MSR_IA32_VMX_CR4_FIXED0
+    rdmsr
+    shl rdx, 32
+    or  rax, rdx
+    or  rbx, rax                                     ; Enforce mandatory 1-bits (VMXE bit 13 MUST be 1 in Guest CR4)
+
+    mov ecx, 0x00000489                              ; MSR_IA32_VMX_CR4_FIXED1
+    rdmsr
+    shl rdx, 32
+    or  rax, rdx
+    and rbx, rax                                     ; Clear unsupported 0-bits
+
+    mov eax, VMCS_GUEST_CR4
     vmwrite rax, rbx
 
     xor ebx, ebx
@@ -1731,10 +1938,12 @@ setup_guest_state:
     vmwrite rax, rbx
 
     mov rax, VMCS_GUEST_RSP
-    mov rbx, 0x00210000                             ; Dedicated Guest Stack Top (Separate from Host 0x200000)
+    mov rbx, (MEM_Mapping_Digital + 0x000FFFF0)     ; Dedicated Guest Stack inside Guest Physical RAM (20MB+)
     vmwrite rax, rbx
 
-    ; VMCS_GUEST_RIP (0x681E) -> Point this to your Guest payload entry label!
+    mov rax, VMCS_GUEST_RIP
+    mov rbx, Guest_Entry_Point                      ; Entry label of your Guest payload
+    vmwrite rax, rbx
 
 
 
@@ -1795,11 +2004,15 @@ ENTRY_CTRL_LOAD_IA32_RTIT_CTL                   EQU (1 << 18)  ; Bit 18 (0x00040
 ENTRY_CTRL_LOAD_CET_STATE                       EQU (1 << 20)  ; Bit 20 (0x00100000): Load Guest CET State (SSP & S_CET) on VM-Entry
 ; Bit 21     - Reserved                 : Must be 0
 ENTRY_CTRL_LOAD_PKRS                            EQU (1 << 22)  ; Bit 22 (0x00400000): Load Guest IA32_PKRS (Supervisor Keys) on VM-Entry
-; Bits 31:23 - Reserved                 : Must be 0
+ENTRY_CTRL_LOAD_FRED                            EQU (1 << 23)  ; Bit 23 (0x00800000): Load Guest IA32_FRED MSRs on VM-Entry
+; Bits 31:24 - Reserved                 : Must be 0
 
 ; --- Pre-Built Configuration Masks ---
-ENTRY_CTRL_BASE_64BIT_MASK                      EQU (ENTRY_CTRL_IA32E_MODE_GUEST | ENTRY_CTRL_LOAD_IA32_EFER | ENTRY_CTRL_LOAD_IA32_PAT)
-ENTRY_CTRL_FULL_HARDENED_MASK                   EQU (ENTRY_CTRL_BASE_64BIT_MASK | ENTRY_CTRL_CONCEAL_VMX_FROM_PT | ENTRY_CTRL_LOAD_CET_STATE | ENTRY_CTRL_LOAD_PKRS)
+ENTRY_CTRL_BASE_64BIT_MASK                      EQU (ENTRY_CTRL_LOAD_DEBUG_CONTROLS | ENTRY_CTRL_IA32E_MODE_GUEST | \
+                                                     ENTRY_CTRL_LOAD_IA32_PAT | ENTRY_CTRL_LOAD_IA32_EFER | \
+                                                     ENTRY_CTRL_CONCEAL_VMX_FROM_PT)
+ENTRY_CTRL_FULL_HARDENED_MASK                   EQU (ENTRY_CTRL_BASE_64BIT_MASK | ENTRY_CTRL_LOAD_CET_STATE | \
+                                                     ENTRY_CTRL_LOAD_PKRS | ENTRY_CTRL_LOAD_FRED)
 
 ;-------------------------------------------------------------------------------------------------------------------------
 ;                               The code starting here for VM-Entry Controls
@@ -1823,10 +2036,9 @@ setup_vmentry_controls:
     mov rax, VMCS_CTRL_VMENTRY_CONTROLS
     vmwrite rax, rbx
 
-
     xor ebx, ebx
     mov rax, VMCS_CTRL_VMENTRY_MSR_LOAD_COUNT
-    vmwrite rax, rbx
+    vmwrite rax, rbx                                ; 0 = No auto-MSR load entries active yet
 
     mov rax, VMCS_CTRL_VMENTRY_INTERRUPTION_INFO
     vmwrite rax, rbx                                ; Bit 31 = 0 (No pending event injection)
@@ -1841,6 +2053,7 @@ setup_vmentry_controls:
     ; 2. 64-Bit VM-Entry Control Fields
     ; ==========================================================================
     mov rax, VMCS_CTRL_VMENTRY_MSR_LOAD_ADDR
+    mov rbx, VMCS_ENTRY_MSR_LOAD_ADDR               ; 0x00038200 (Anchored to System Memory Map)
     vmwrite rax, rbx
 
 
@@ -1909,8 +2122,12 @@ EXIT_CTRL_LOAD_PKRS                             EQU (1 << 29)  ; Bit 29 (0x20000
 EXIT_CTRL_ACTIVATE_SECONDARY_CONTROLS           EQU (1 << 31)  ; Bit 31 (0x80000000): Activate 64-Bit Secondary VM-Exit Controls
 
 ; --- Pre-Built Configuration Masks ---
-EXIT_CTRL_BASE_64BIT_MASK                       EQU (EXIT_CTRL_HOST_ADDR_SPACE_SIZE | EXIT_CTRL_SAVE_IA32_PAT | EXIT_CTRL_LOAD_IA32_PAT | EXIT_CTRL_SAVE_IA32_EFER | EXIT_CTRL_LOAD_IA32_EFER)
-EXIT_CTRL_FULL_HARDENED_MASK                    EQU (EXIT_CTRL_BASE_64BIT_MASK | EXIT_CTRL_ACK_INTERRUPT_ON_EXIT | EXIT_CTRL_CONCEAL_VMX_FROM_PT | EXIT_CTRL_LOAD_CET_STATE | EXIT_CTRL_LOAD_PKRS)
+EXIT_CTRL_BASE_64BIT_MASK                       EQU (EXIT_CTRL_SAVE_DEBUG_CONTROLS | EXIT_CTRL_HOST_ADDR_SPACE_SIZE | \
+                                                     EXIT_CTRL_ACK_INTERRUPT_ON_EXIT | EXIT_CTRL_SAVE_IA32_PAT | \
+                                                     EXIT_CTRL_LOAD_IA32_PAT | EXIT_CTRL_SAVE_IA32_EFER | \
+                                                     EXIT_CTRL_LOAD_IA32_EFER | EXIT_CTRL_CONCEAL_VMX_FROM_PT)
+EXIT_CTRL_FULL_HARDENED_MASK                    EQU (EXIT_CTRL_BASE_64BIT_MASK | EXIT_CTRL_LOAD_CET_STATE | \
+                                                     EXIT_CTRL_LOAD_PKRS | EXIT_CTRL_ACTIVATE_SECONDARY_CONTROLS)
 
 ;-------------------------------------------------------------------------------------------------------------------------
 ;                               The code starting here for VM-Exit Controls
@@ -1924,33 +2141,41 @@ setup_vmexit_controls:
     ; ==========================================================================
     ; 1. 32-Bit VM-Exit Control Fields
     ; ==========================================================================
-    mov rbx, EXIT_CTRL_BASE_64BIT_MASK              ; Phase 1: 64-Bit Host + Save/Load EFER & PAT
+    mov rbx, EXIT_CTRL_BASE_64BIT_MASK              ; 64-Bit Host + Debug/PAT/EFER + Ack Intr + Stealth
     mov ecx, MSR_IA32_VMX_TRUE_EXIT_CTLS
     rdmsr
     or  ebx, eax                                    ; Force mandatory 1-bits
     and ebx, edx                                    ; Clear unsupported bits
+    mov r8d, ebx                                    ; Save final Exit Controls to verify bit 31
 
     mov rax, VMCS_CTRL_VMEXIT_CONTROLS
     vmwrite rax, rbx
 
     xor ebx, ebx
     mov rax, VMCS_CTRL_VMEXIT_MSR_STORE_COUNT
-    vmwrite rax, rbx
+    vmwrite rax, rbx                                ; 0 = No auto-MSR store entries active yet
 
     mov rax, VMCS_CTRL_VMEXIT_MSR_LOAD_COUNT
-    vmwrite rax, rbx
+    vmwrite rax, rbx                                ; 0 = No auto-MSR load entries active yet
 
     ; ==========================================================================
-    ; 2. 64-Bit VM-Exit Control Fields
+    ; 2. 64-Bit VM-Exit Control Fields (Anchored to System Memory Map)
     ; ==========================================================================
     mov rax, VMCS_CTRL_VMEXIT_MSR_STORE_ADDR
+    mov rbx, VMCS_EXIT_MSR_STORE_ADDR               ; 0x00038000
     vmwrite rax, rbx
 
     mov rax, VMCS_CTRL_VMEXIT_MSR_LOAD_ADDR
+    mov rbx, VMCS_EXIT_MSR_LOAD_ADDR                ; 0x00038100
     vmwrite rax, rbx
 
+    ; Only write Secondary VM-Exit Controls (0x2044) if bit 31 was permitted by hardware/Bochs
+    bt r8d, 31
+    jnc .skip_secondary_exit
+    xor ebx, ebx
     mov rax, VMCS_CTRL_SECONDARY_VM_EXIT_CONTROLS
     vmwrite rax, rbx
+.skip_secondary_exit:
 
 
 
@@ -1997,7 +2222,6 @@ VMCS_CTRL_VIRTUAL_APIC_ADDR                     EQU 0x00002012 ; Virtual-APIC Pa
 VMCS_CTRL_APIC_ACCESS_ADDR                      EQU 0x00002014 ; APIC-Access Page Address
 VMCS_CTRL_POSTED_INTR_DESC_ADDR                 EQU 0x00002016 ; Posted-Interrupt Descriptor Address
 VMCS_CTRL_VM_FUNCTION_CONTROLS                  EQU 0x00002018 ; VM-Function Controls (Bit 0 = EPTP Switching)
-VMCS_CTRL_EPT_POINTER                           EQU 0x0000201A ; 64-Bit EPT Pointer (EPTP)
 VMCS_CTRL_EOI_EXIT_BITMAP_0                     EQU 0x0000201C ; EOI-Exit Bitmap 0 (Vectors 0..63)
 VMCS_CTRL_EOI_EXIT_BITMAP_1                     EQU 0x0000201E ; EOI-Exit Bitmap 1 (Vectors 64..127)
 VMCS_CTRL_EOI_EXIT_BITMAP_2                     EQU 0x00002020 ; EOI-Exit Bitmap 2 (Vectors 128..191)
@@ -2010,6 +2234,7 @@ VMCS_CTRL_XSS_EXITING_BITMAP                    EQU 0x0000202C ; XSS-Exiting Bit
 VMCS_CTRL_ENCLS_EXITING_BITMAP                  EQU 0x0000202E ; ENCLS-Exiting Bitmap
 VMCS_CTRL_TSC_MULTIPLIER                        EQU 0x00002032 ; TSC Multiplier
 VMCS_CTRL_PROC_BASED_VM_EXEC3                   EQU 0x00002034 ; Tertiary Processor-Based VM-Execution Controls (HLAT)
+VMCS_CTRL_SPPT_POINTER                          EQU 0x00002030 ; 64-Bit Sub-Page Permission Table Pointer (SPPT)
 
 ; ------------------------------------------------------------------------------
 ; 4. Natural-Width VM-Execution Control Fields (CR0/CR4 Guest/Host Masks)
@@ -2032,7 +2257,7 @@ MSR_IA32_VMX_PROCBASED_CTLS2                    EQU 0x0000048B ; Secondary Proce
 MSR_IA32_VMX_PROCBASED_CTLS3                    EQU 0x00000492 ; Tertiary Processor-Based Controls MSR
 
 ; ------------------------------------------------------------------------------
-; 6. Control Bitmasks (Pin-Based, Primary, Secondary)
+; 6. Control Bitmasks (Pin-Based, Primary, Secondary, Tertiary)
 ; ------------------------------------------------------------------------------
 PIN_EXEC_EXTERNAL_INTR_EXITING                  EQU (1 << 0)   ; Exit on External Hardware Interrupts
 PIN_EXEC_NMI_EXITING                            EQU (1 << 3)   ; Exit on Non-Maskable Interrupts (NMI)
@@ -2045,14 +2270,15 @@ CPU_EXEC_RDPMC_EXITING                          EQU (1 << 11)  ; Exit on Guest R
 CPU_EXEC_RDTSC_EXITING                          EQU (1 << 12)  ; Exit on Guest RDTSC Instruction
 CPU_EXEC_CR3_LOAD_EXITING                       EQU (1 << 15)  ; Exit on Guest MOV to CR3
 CPU_EXEC_CR3_STORE_EXITING                      EQU (1 << 16)  ; Exit on Guest MOV from CR3
+CPU_EXEC_ACTIVATE_TERTIARY_CONTROLS             EQU (1 << 17)  ; Activate Tertiary Processor-Based Controls (Proc3)
 CPU_EXEC_CR8_LOAD_EXITING                       EQU (1 << 19)  ; Exit on Guest MOV to CR8
 CPU_EXEC_CR8_STORE_EXITING                      EQU (1 << 20)  ; Exit on Guest MOV from CR8
 CPU_EXEC_USE_TPR_SHADOW                         EQU (1 << 21)  ; Use Virtual-APIC TPR Shadow
 CPU_EXEC_MOV_DR_EXITING                         EQU (1 << 23)  ; Exit on Guest Debug Register Access (MOV DRx)
 CPU_EXEC_UNCONDITIONAL_IO_EXITING               EQU (1 << 24)  ; Exit on All IN/OUT I/O Port Instructions
 CPU_EXEC_USE_IO_BITMAPS                         EQU (1 << 25)  ; Use I/O Bitmaps A & B (Overrides Unconditional)
-CPU_EXEC_MONITOR_EXITING                        EQU (1 << 29)  ; Exit on Guest MONITOR Instruction
 CPU_EXEC_USE_MSR_BITMAPS                        EQU (1 << 28)  ; Use 4KB MSR Permission Bitmap
+CPU_EXEC_MONITOR_EXITING                        EQU (1 << 29)  ; Exit on Guest MONITOR Instruction
 CPU_EXEC_ACTIVATE_SECONDARY_CONTROLS            EQU (1 << 31)  ; Activate Secondary Processor-Based Controls
 
 CPU_EXEC2_ENABLE_EPT                            EQU (1 << 1)   ; Enable Extended Page Tables (EPT)
@@ -2063,11 +2289,18 @@ CPU_EXEC2_UNRESTRICTED_GUEST                    EQU (1 << 7)   ; Allow Guest Unp
 CPU_EXEC2_ENABLE_INVPCID                        EQU (1 << 12)  ; Allow Guest INVPCID Instruction
 CPU_EXEC2_ENABLE_VM_FUNCTIONS                   EQU (1 << 13)  ; Enable VMFUNC (EPTP Switching)
 CPU_EXEC2_VMCS_SHADOWING                        EQU (1 << 14)  ; Enable VMCS Shadowing
+CPU_EXEC2_ENABLE_ENCLS_EXITING                  EQU (1 << 15)  ; Exit on Guest SGX ENCLS Instruction (Ring 0)
+CPU_EXEC2_ENABLE_PML                            EQU (1 << 17)  ; Enable Page Modification Logging (PML)
 CPU_EXEC2_EPT_VIOLATION_VE                      EQU (1 << 18)  ; Convert EPT Violations to #VE
 CPU_EXEC2_ENABLE_XSAVES_XRSTORS                 EQU (1 << 20)  ; Allow Guest XSAVES/XRSTORS
 CPU_EXEC2_MODE_BASED_EXEC_CTRL                  EQU (1 << 22)  ; Enable MBEC (Separate User/Kernel Execute in EPT)
+CPU_EXEC2_SPP                                   EQU (1 << 23)  ; Enable Sub-Page Write Permissions (128-Byte EPT)
 CPU_EXEC2_ENABLE_USR_WAIT_PAUSE                 EQU (1 << 26)  ; Allow TPAUSE / UMONITOR / UMWAIT
+CPU_EXEC2_ENABLE_PCONFIG                        EQU (1 << 27)  ; Allow Guest PCONFIG Instruction (MKTME KeyIDs)
+CPU_EXEC2_ENABLE_ENCLV_EXITING                  EQU (1 << 28)  ; Exit on Guest Virtual SGX ENCLV Instruction
 
+CPU_EXEC3_LOADIWKEY_EXITING                     EQU (1 << 0)   ; Exit on Guest Key Locker LOADIWKEY Instruction
+CPU_EXEC3_ENABLE_HLAT                           EQU (1 << 1)   ; Enable Hypervisor-Managed Linear Address Translation (HLAT)
 ;-------------------------------------------------------------------------------------------------------------------------
 ;                               The code starting here for VM-Execution Controls
 ;-------------------------------------------------------------------------------------------------------------------------
@@ -2080,17 +2313,19 @@ setup_vmexec_controls:
     ; ==========================================================================
     ; 1. 16-Bit VM-Execution Control Fields
     ; ==========================================================================
-    xor ebx, ebx
     mov rax, VMCS_CTRL_VPID
-    vmwrite rax, rbx                                ; VPID = 0 (Disabled for 1st QEMU test)
+    mov rbx, 1                                      ; VPID = 1 (Must be non-zero when ENABLE_VPID is active)
+    vmwrite rax, rbx
 
+    xor ebx, ebx
     mov rax, VMCS_CTRL_POSTED_INTR_NV
     vmwrite rax, rbx                                ; Posted-Interrupt Vector = 0
 
     ; ==========================================================================
     ; 2. 32-Bit VM-Execution Control Fields
     ; ==========================================================================
-    ; --- A. Pin-Based Controls (Adjusted via MSR 0x48D) ---
+    ; --- A. Pin-Based Controls (External Interrupts + NMI Exiting) ---
+    mov rbx, (PIN_EXEC_EXTERNAL_INTR_EXITING | PIN_EXEC_NMI_EXITING)
     mov ecx, MSR_IA32_VMX_TRUE_PINBASED_CTLS
     rdmsr
     or  ebx, eax                                    ; Force mandatory 1-bits
@@ -2098,95 +2333,198 @@ setup_vmexec_controls:
     mov rax, VMCS_CTRL_PIN_BASED_VM_EXEC
     vmwrite rax, rbx
 
-    ; --- B. Primary Processor-Based Controls (Adjusted via MSR 0x48E) ---
-    mov rbx, CPU_EXEC_ACTIVATE_SECONDARY_CONTROLS   ; Activate Secondary Controls
+    ; --- B. Primary Processor-Based Controls ---
+    mov rbx, (CPU_EXEC_HLT_EXITING | CPU_EXEC_INVLPG_EXITING | CPU_EXEC_MWAIT_EXITING | \
+              CPU_EXEC_RDPMC_EXITING | CPU_EXEC_RDTSC_EXITING | CPU_EXEC_CR3_LOAD_EXITING | \
+              CPU_EXEC_CR3_STORE_EXITING | CPU_EXEC_MOV_DR_EXITING | CPU_EXEC_USE_IO_BITMAPS | \
+              CPU_EXEC_USE_MSR_BITMAPS | CPU_EXEC_MONITOR_EXITING | CPU_EXEC_ACTIVATE_SECONDARY_CONTROLS)
     mov ecx, MSR_IA32_VMX_TRUE_PROCBASED_CTLS
     rdmsr
     or  ebx, eax
     and ebx, edx
-    mov rax, VMCS_CTRL_PROC_BASED_VM_EXEC
+    mov rax, VMCS_CTRL_PROC_BASED_VM_EXEC   
     vmwrite rax, rbx
 
-    ; --- C. Secondary Processor-Based Controls (Adjusted via MSR 0x48B) ---
-    mov rbx, (CPU_EXEC2_ENABLE_RDTSCP | CPU_EXEC2_ENABLE_INVPCID)
+    ; --- C. Secondary Processor-Based Controls (EPT, MBEC, VPID, Unrestricted Guest, SGX Trap) ---
+    mov rbx, (CPU_EXEC2_ENABLE_EPT | CPU_EXEC2_DESC_TABLE_EXITING | CPU_EXEC2_ENABLE_RDTSCP | \
+              CPU_EXEC2_ENABLE_VPID | CPU_EXEC2_UNRESTRICTED_GUEST | CPU_EXEC2_ENABLE_INVPCID | \
+              CPU_EXEC2_ENABLE_ENCLS_EXITING | CPU_EXEC2_MODE_BASED_EXEC_CTRL | \
+              CPU_EXEC2_ENABLE_ENCLV_EXITING)
     mov ecx, MSR_IA32_VMX_PROCBASED_CTLS2
     rdmsr
     or  ebx, eax
     and ebx, edx
+    mov r8d, ebx                                    ; Save masked Proc2 controls to check optional fields
     mov rax, VMCS_CTRL_PROC_BASED_VM_EXEC2
     vmwrite rax, rbx
 
-    ; --- D. Exception Bitmap & CR3 Targets (Zeroed for 1st Test) ---
-    xor ebx, ebx
-    mov rax, VMCS_CTRL_EXCEPTION_BITMAP
-    vmwrite rax, rbx                                ; 0 = Guest handles its own exceptions
 
+    ; --- D. Exception Bitmap (Trap #DF=8, #GP=13, #PF=14, #MC=18, #CP=21) ---
+    mov rbx, ((1 << 8) | (1 << 13) | (1 << 14) | (1 << 18) | (1 << 21))
+    mov rax, VMCS_CTRL_EXCEPTION_BITMAP
+    vmwrite rax, rbx
+
+    xor ebx, ebx
     mov rax, VMCS_CTRL_PF_ERROR_CODE_MASK
     vmwrite rax, rbx
-
     mov rax, VMCS_CTRL_PF_ERROR_CODE_MATCH
     vmwrite rax, rbx
-
     mov rax, VMCS_CTRL_CR3_TARGET_COUNT
-    vmwrite rax, rbx                                ; 0 = Exit on CR3 load (when enabled)
-
+    vmwrite rax, rbx
     mov rax, VMCS_CTRL_PLE_GAP
     vmwrite rax, rbx
-
     mov rax, VMCS_CTRL_PLE_WINDOW
     vmwrite rax, rbx
 
     ; ==========================================================================
-    ; 3. 64-Bit VM-Execution Control Fields (Zeroed until MSR/EPT Phase)
+    ; 3. 64-Bit VM-Execution Control Fields (Anchored to System Memory Map)
     ; ==========================================================================
     mov rax, VMCS_CTRL_IO_BITMAP_A
+    mov rbx, IO_BITMAP_A_ADDRESS                    ; 0x00030000
     vmwrite rax, rbx
 
     mov rax, VMCS_CTRL_IO_BITMAP_B
+    mov rbx, IO_BITMAP_B_ADDRESS                    ; 0x00034000
     vmwrite rax, rbx
 
     mov rax, VMCS_CTRL_MSR_BITMAP
+    mov rbx, MSR_BITMAP_ADDRESS                     ; 0x0002C000
     vmwrite rax, rbx
 
+    xor ebx, ebx
     mov rax, VMCS_CTRL_EXECUTIVE_VMCS_PTR
     vmwrite rax, rbx
-
     mov rax, VMCS_CTRL_TSC_OFFSET
     vmwrite rax, rbx
 
     mov rax, VMCS_CTRL_VIRTUAL_APIC_ADDR
+    mov rbx, VIRTUAL_APIC_PAGE_ADDRESS              ; 0x00052000
     vmwrite rax, rbx
 
     mov rax, VMCS_CTRL_APIC_ACCESS_ADDR
+    mov rbx, APIC_ACCESS_PAGE_ADDRESS               ; 0x00053000
     vmwrite rax, rbx
 
     mov rax, VMCS_CTRL_POSTED_INTR_DESC_ADDR
+    mov rbx, POSTED_INTERRUPT_DESC_ADDRESS          ; 0x00054000
     vmwrite rax, rbx
 
+    xor ebx, ebx
     mov rax, VMCS_CTRL_VM_FUNCTION_CONTROLS
     vmwrite rax, rbx
 
-    mov rax, VMCS_CTRL_EPT_POINTER
+    ; --- ENCLS Exiting Bitmap (Only written if CPU/Bochs permitted bit 15 in Proc2) ---
+    bt r8d, 15
+    jnc .skip_encls_bitmap
+    mov rax, VMCS_CTRL_ENCLS_EXITING_BITMAP
+    mov rbx, 0xFFFFFFFFFFFFFFFF
     vmwrite rax, rbx
+.skip_encls_bitmap:
+
 
     ; ==========================================================================
-    ; 4. Natural-Width VM-Execution Control Fields (CR0/CR4 Masks)
+    ; 4. Natural-Width VM-Execution Control Fields (Lock CR0 & CR4 Security Bits)
     ; ==========================================================================
+    ; Lock CR0: PE (bit 0), WP (Write Protect = bit 16), PG (Paging = bit 31)
+    mov rbx, ((1 << 0) | (1 << 16) | (1 << 31))
     mov rax, VMCS_CTRL_CR0_GUEST_HOST_MASK
     vmwrite rax, rbx
-
-    mov rax, VMCS_CTRL_CR4_GUEST_HOST_MASK
-    vmwrite rax, rbx
-
     mov rax, VMCS_CTRL_CR0_READ_SHADOW
     vmwrite rax, rbx
 
+    ; Lock CR4: UMIP (11), VMXE (13), SMEP (20), SMAP (21), PKS (24) - Masked against FIXED1
+    mov ecx, 0x00000489                             ; IA32_VMX_CR4_FIXED1
+    rdmsr
+    shl rdx, 32
+    or  rax, rdx
+    mov rbx, ((1 << 11) | (1 << 13) | (1 << 20) | (1 << 21) | (1 << 24))
+    and rbx, rax                                    ; Lock only hardware-supported bits
+    mov rax, VMCS_CTRL_CR4_GUEST_HOST_MASK
+    vmwrite rax, rbx
+
+    ; Read Shadow: Guest sees SMEP/SMAP/UMIP as 1, while VMXE (bit 13) is concealed as 0
+    btr rbx, 13
     mov rax, VMCS_CTRL_CR4_READ_SHADOW
     vmwrite rax, rbx
+
+    ; ==========================================================================
+    ; 3. 64-Bit VM-Execution Control Fields (Anchored to System Memory Map)
+    ; ==========================================================================
+    mov rax, VMCS_CTRL_IO_BITMAP_A
+    mov rbx, IO_BITMAP_A_ADDRESS                    ; 0x00030000
+    vmwrite rax, rbx
+
+    mov rax, VMCS_CTRL_IO_BITMAP_B
+    mov rbx, IO_BITMAP_B_ADDRESS                    ; 0x00034000
+    vmwrite rax, rbx
+
+    mov rax, VMCS_CTRL_MSR_BITMAP
+    mov rbx, MSR_BITMAP_ADDRESS                     ; 0x0002C000
+    vmwrite rax, rbx
+
+    xor ebx, ebx
+    mov rax, VMCS_CTRL_EXECUTIVE_VMCS_PTR
+    vmwrite rax, rbx
+    mov rax, VMCS_CTRL_TSC_OFFSET
+    vmwrite rax, rbx
+
+    mov rax, VMCS_CTRL_VIRTUAL_APIC_ADDR
+    mov rbx, VIRTUAL_APIC_PAGE_ADDRESS              ; 0x00052000
+    vmwrite rax, rbx
+
+    mov rax, VMCS_CTRL_APIC_ACCESS_ADDR
+    mov rbx, APIC_ACCESS_PAGE_ADDRESS               ; 0x00053000
+    vmwrite rax, rbx
+
+    mov rax, VMCS_CTRL_POSTED_INTR_DESC_ADDR
+    mov rbx, POSTED_INTERRUPT_DESC_ADDRESS          ; 0x00054000
+    vmwrite rax, rbx
+
+    xor ebx, ebx
+    mov rax, VMCS_CTRL_VM_FUNCTION_CONTROLS
+    vmwrite rax, rbx
+
+    ; ==========================================================================
+    ; 4. Natural-Width VM-Execution Control Fields (Lock CR0 & CR4 Security Bits)
+    ; ==========================================================================
+    ; Lock CR0: PE (bit 0), WP (Write Protect = bit 16), PG (Paging = bit 31)
+    mov rbx, ((1 << 0) | (1 << 16) | (1 << 31))
+    mov rax, VMCS_CTRL_CR0_GUEST_HOST_MASK
+    vmwrite rax, rbx
+    mov rax, VMCS_CTRL_CR0_READ_SHADOW
+    vmwrite rax, rbx
+
+    ; Lock CR4: UMIP (11), VMXE (13), SMEP (20), SMAP (21), PKS (24) - Masked against FIXED1
+    mov ecx, 0x00000489                             ; IA32_VMX_CR4_FIXED1
+    rdmsr
+    shl rdx, 32
+    or  rax, rdx
+    mov rbx, ((1 << 11) | (1 << 13) | (1 << 20) | (1 << 21) | (1 << 24))
+    and rbx, rax                                    ; Lock only hardware-supported bits
+    mov rax, VMCS_CTRL_CR4_GUEST_HOST_MASK
+    vmwrite rax, rbx
+
+    ; Read Shadow: Guest sees SMEP/SMAP/UMIP as 1, while VMXE (bit 13) is concealed as 0
+    btr rbx, 13
+    mov rax, VMCS_CTRL_CR4_READ_SHADOW
+    vmwrite rax, rbx
+
+        ; --- Sub-Page Permission Table Pointer (4KB-Aligned SPPT Root) ---
+    mov rax, VMCS_CTRL_SPPT_POINTER
+    mov rbx, MEM_HOST_LOW_SCRATCH_BASE              ; 0x00058000 (4KB-aligned SPPT root page)
+    vmwrite rax, rbx
+
+        ; EPTP = EPT_PML4_BASE_ADDRESS (0x00400000) | Page-Walk Length 4 (3 << 3 = 0x18) | Memory Type WB (6)
+    mov eax, 0x0000201A                              ; VMCS_CTRL_EPT_POINTER
+    mov rdx, (EPT_PML4_BASE_ADDRESS | (3 << 3) | 6)  ; 0x0040001E
+    vmwrite rax, rdx
 
 
 
     vmlaunch 
+
+
+
   
 ; ==============================================================================
 ; VM-EXIT INFORMATION FIELDS & EXIT REASON CONSTANTS (Handler-Intel.asm)
@@ -2336,4 +2674,8 @@ vmresume
 
 
 
+
+Guest_Entry_Point:
+    hlt
+    jmp Guest_Entry_Point
 
