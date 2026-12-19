@@ -46,6 +46,7 @@ VMCS_CTRL_XSS_EXITING_BITMAP                    EQU 0x0000202C ; XSS-Exiting Bit
 VMCS_CTRL_ENCLS_EXITING_BITMAP                  EQU 0x0000202E ; ENCLS-Exiting Bitmap
 VMCS_CTRL_TSC_MULTIPLIER                        EQU 0x00002032 ; TSC Multiplier
 VMCS_CTRL_PROC_BASED_VM_EXEC3                   EQU 0x00002034 ; Tertiary Processor-Based VM-Execution Controls (HLAT)
+VMCS_CTRL_SPPT_POINTER                          EQU 0x00002030 ; 64-Bit Sub-Page Permission Table Pointer (SPPT)
 
 ; ------------------------------------------------------------------------------
 ; 4. Natural-Width VM-Execution Control Fields (CR0/CR4 Guest/Host Masks)
@@ -318,3 +319,9 @@ setup_vmexec_controls:
     btr rbx, 13
     mov rax, VMCS_CTRL_CR4_READ_SHADOW
     vmwrite rax, rbx
+
+        ; --- Sub-Page Permission Table Pointer (4KB-Aligned SPPT Root) ---
+    mov rax, VMCS_CTRL_SPPT_POINTER
+    mov rbx, MEM_HOST_LOW_SCRATCH_BASE              ; 0x00058000 (4KB-aligned SPPT root page)
+    vmwrite rax, rbx
+
