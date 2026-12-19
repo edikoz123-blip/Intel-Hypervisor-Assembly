@@ -166,8 +166,10 @@ setup_vmexec_controls:
     rdmsr
     or  ebx, eax
     and ebx, edx
+    mov r8d, ebx                                    ; Save masked Proc2 controls to check optional fields
     mov rax, VMCS_CTRL_PROC_BASED_VM_EXEC2
     vmwrite rax, rbx
+
 
     ; --- D. Exception Bitmap (Trap #DF=8, #GP=13, #PF=14, #MC=18, #CP=21) ---
     mov rbx, ((1 << 8) | (1 << 13) | (1 << 14) | (1 << 18) | (1 << 21))
@@ -223,10 +225,14 @@ setup_vmexec_controls:
     mov rax, VMCS_CTRL_VM_FUNCTION_CONTROLS
     vmwrite rax, rbx
 
-    ; --- ENCLS Exiting Bitmap (Trap all SGX ENCLS leaves = 0xFFFFFFFFFFFFFFFF) ---
+    ; --- ENCLS Exiting Bitmap (Only written if CPU/Bochs permitted bit 15 in Proc2) ---
+    bt r8d, 15
+    jnc .skip_encls_bitmap
     mov rax, VMCS_CTRL_ENCLS_EXITING_BITMAP
     mov rbx, 0xFFFFFFFFFFFFFFFF
     vmwrite rax, rbx
+.skip_encls_bitmap:
+
 
     ; ==========================================================================
     ; 4. Natural-Width VM-Execution Control Fields (Lock CR0 & CR4 Security Bits)
