@@ -23,17 +23,17 @@ VMCS_GUEST_CS_LIMIT                             EQU 0x00004802 ; Guest CS Segmen
 VMCS_GUEST_SS_LIMIT                             EQU 0x00004804 ; Guest SS Segment Limit
 VMCS_GUEST_DS_LIMIT                             EQU 0x00004806 ; Guest DS Segment Limit
 VMCS_GUEST_FS_LIMIT                             EQU 0x00004808 ; Guest FS Segment Limit
-VMCS_GUEST_GS_LIMIT                             EQU 0x0000480A ; Guest GS Segment Limit (Added)
-VMCS_GUEST_LDTR_LIMIT                           EQU 0x0000480C ; Guest LDTR Segment Limit (Added)
-VMCS_GUEST_TR_LIMIT                             EQU 0x0000480E ; Guest TR Segment Limit (Fixed from 0x481C)
-VMCS_GUEST_GDTR_LIMIT                           EQU 0x00004810 ; Guest GDTR Limit (Added)
-VMCS_GUEST_IDTR_LIMIT                           EQU 0x00004812 ; Guest IDTR Limit (Added)
-VMCS_GUEST_ES_ACCESS_RIGHTS                     EQU 0x00004814 ; Guest ES Access Rights (Added)
-VMCS_GUEST_CS_ACCESS_RIGHTS                     EQU 0x00004816 ; Guest CS Access Rights (Added)
-VMCS_GUEST_SS_ACCESS_RIGHTS                     EQU 0x00004818 ; Guest SS Access Rights (Added)
-VMCS_GUEST_DS_ACCESS_RIGHTS                     EQU 0x0000481A ; Guest DS Access Rights (Added)
-VMCS_GUEST_FS_ACCESS_RIGHTS                     EQU 0x0000481C ; Guest FS Access Rights (Added)
-VMCS_GUEST_GS_ACCESS_RIGHTS                     EQU 0x0000481E ; Guest GS Access Rights (Added)
+VMCS_GUEST_GS_LIMIT                             EQU 0x0000480A ; Guest GS Segment Limit
+VMCS_GUEST_LDTR_LIMIT                           EQU 0x0000480C ; Guest LDTR Segment Limit
+VMCS_GUEST_TR_LIMIT                             EQU 0x0000480E ; Guest TR Segment Limit
+VMCS_GUEST_GDTR_LIMIT                           EQU 0x00004810 ; Guest GDTR Limit
+VMCS_GUEST_IDTR_LIMIT                           EQU 0x00004812 ; Guest IDTR Limit
+VMCS_GUEST_ES_ACCESS_RIGHTS                     EQU 0x00004814 ; Guest ES Access Rights
+VMCS_GUEST_CS_ACCESS_RIGHTS                     EQU 0x00004816 ; Guest CS Access Rights
+VMCS_GUEST_SS_ACCESS_RIGHTS                     EQU 0x00004818 ; Guest SS Access Rights
+VMCS_GUEST_DS_ACCESS_RIGHTS                     EQU 0x0000481A ; Guest DS Access Rights
+VMCS_GUEST_FS_ACCESS_RIGHTS                     EQU 0x0000481C ; Guest FS Access Rights
+VMCS_GUEST_GS_ACCESS_RIGHTS                     EQU 0x0000481E ; Guest GS Access Rights
 VMCS_GUEST_LDTR_ACCESS_RIGHTS                   EQU 0x00004820 ; Guest LDTR Access Rights
 VMCS_GUEST_TR_ACCESS_RIGHTS                     EQU 0x00004822 ; Guest TR Access Rights
 VMCS_GUEST_INTERRUPTIBILITY_STATE               EQU 0x00004824 ; Guest Interruptibility State
@@ -54,8 +54,8 @@ VMCS_GUEST_PDPTE0                               EQU 0x0000280A ; Guest PDPTE0 (F
 VMCS_GUEST_PDPTE1                               EQU 0x0000280C ; Guest PDPTE1
 VMCS_GUEST_PDPTE2                               EQU 0x0000280E ; Guest PDPTE2
 VMCS_GUEST_PDPTE3                               EQU 0x00002810 ; Guest PDPTE3
-VMCS_GUEST_IA32_BNDCFGS                         EQU 0x00002812 ; Guest IA32_BNDCFGS (Corrected from 0x682C)
-VMCS_GUEST_IA32_RTIT_CTL                        EQU 0x00002814 ; Guest IA32_RTIT_CTL (Corrected from 0x682E)
+VMCS_GUEST_IA32_BNDCFGS                         EQU 0x00002812 ; Guest IA32_BNDCFGS
+VMCS_GUEST_IA32_RTIT_CTL                        EQU 0x00002814 ; Guest IA32_RTIT_CTL
 VMCS_GUEST_IA32_LBR_CTL                         EQU 0x00002816 ; Guest IA32_LBR_CTL
 VMCS_GUEST_IA32_PKRS                            EQU 0x00002818 ; Guest IA32_PKRS (Supervisor Protection Keys)
 
@@ -63,7 +63,7 @@ VMCS_GUEST_IA32_PKRS                            EQU 0x00002818 ; Guest IA32_PKRS
 ; 4. Natural-Width Guest-State Fields (Control Registers, Bases, RSP, RIP, RFLAGS)
 ; ------------------------------------------------------------------------------
 VMCS_GUEST_CR0                                  EQU 0x00006800 ; Guest CR0
-VMCS_GUEST_CR3                                  EQU 0x00006802 ; Guest CR3
+VMCS_GUEST_CR3                                  EQU 0x00006802 ; Guest CR3 (Guest Page Tables)
 VMCS_GUEST_CR4                                  EQU 0x00006804 ; Guest CR4
 VMCS_GUEST_ES_BASE                              EQU 0x00006806 ; Guest ES Base Address
 VMCS_GUEST_CS_BASE                              EQU 0x00006808 ; Guest CS Base Address
@@ -83,14 +83,13 @@ VMCS_GUEST_PENDING_DEBUG_EXCEPTIONS             EQU 0x00006822 ; Guest Pending D
 VMCS_GUEST_SYSENTER_ESP                         EQU 0x00006824 ; Guest IA32_SYSENTER_ESP
 VMCS_GUEST_SYSENTER_EIP                         EQU 0x00006826 ; Guest IA32_SYSENTER_EIP
 
-
 ;-------------------------------------------------------------------------------------------------------------------------
 ;                               The code starting here for the Guest Mode
 ;-------------------------------------------------------------------------------------------------------------------------
-; rax = The Field
-; rbx = The bits into the Field
-; rcx = counter / MSR Index
-; rdx = data (High 32-bits from RDMSR)
+; rax = VMCS Field Encoding
+; rbx = Value / Bitmask
+; rcx = MSR Index
+; rdx = MSR High 32-Bits
 ;-------------------------------------------------------------------------------------------------------------------------
 setup_guest_state:
     ; ==========================================================================
@@ -113,7 +112,7 @@ setup_guest_state:
     mov rax, VMCS_GUEST_GS_SELECTOR
     vmwrite rax, rbx
 
-    xor rbx, rbx
+    xor ebx, ebx
     mov rax, VMCS_GUEST_LDTR_SELECTOR
     vmwrite rax, rbx                                ; LDTR Unused (0)
 
@@ -121,7 +120,7 @@ setup_guest_state:
     mov rbx, 0x0018                                 ; 64-Bit Guest TSS Selector (Must be non-zero)
     vmwrite rax, rbx
 
-    xor rbx, rbx
+    xor ebx, ebx
     mov rax, VMCS_GUEST_INTERRUPT_STATUS
     vmwrite rax, rbx
 
@@ -158,7 +157,7 @@ setup_guest_state:
     mov rbx, 0x00000FFF
     vmwrite rax, rbx
 
-    ; --- Access Rights (Crucial for Intel VMLAUNCH Checks!) ---
+    ; --- Access Rights (Mandatory Valid Descriptors for VMLAUNCH) ---
     mov rax, VMCS_GUEST_CS_ACCESS_RIGHTS
     mov rbx, 0x0000A09B                             ; 64-Bit Code: Present, Ring 0, Exec/Read, L=1, D=0, G=1
     vmwrite rax, rbx
@@ -183,7 +182,7 @@ setup_guest_state:
     mov rbx, 0x0000008B                             ; 64-Bit Busy TSS: Present, Ring 0, Type=11 (0xB)
     vmwrite rax, rbx
 
-    xor rbx, rbx
+    xor ebx, ebx
     mov rax, VMCS_GUEST_INTERRUPTIBILITY_STATE
     vmwrite rax, rbx
     mov rax, VMCS_GUEST_ACTIVITY_STATE
@@ -200,7 +199,7 @@ setup_guest_state:
     mov rbx, 0xFFFFFFFFFFFFFFFF                     ; Mandatory -1 when VMCS Shadowing is not linked
     vmwrite rax, rbx
 
-    xor rbx, rbx
+    xor ebx, ebx
     mov rax, VMCS_GUEST_DEBUGCTL
     vmwrite rax, rbx
 
@@ -223,18 +222,17 @@ setup_guest_state:
     ; ==========================================================================
     ; 4. Natural-Width Guest-State Fields (Control Registers, Bases, RSP, RIP, RFLAGS)
     ; ==========================================================================
-    mov rax, VMCS_GUEST_CR0                         ; Yeah I absolutely dont care if the hackers going to know my CR0 or cr4 or the defenses
-                                                    ; I count strong defenses by their ability that everything is already in the table
-                                                    ; and it is still so hard to breach in
+    mov rax, VMCS_GUEST_CR0
     mov rbx, cr0
     vmwrite rax, rbx
 
     mov rax, VMCS_GUEST_CR3
-    mov rbx, cr3                                    ; Temporary: Share Host Page Tables for 1st QEMU Test
+    mov rbx, GPT_PML4_BASE_ADDRESS                  ; 0x00A00000 (Dedicated Guest Page Tables)
     vmwrite rax, rbx
 
     mov rax, VMCS_GUEST_CR4
     mov rbx, cr4
+    btr rbx, 13                                     ; Clear VMXE (bit 13) in Guest CR4
     vmwrite rax, rbx
 
     xor ebx, ebx
@@ -274,7 +272,9 @@ setup_guest_state:
     vmwrite rax, rbx
 
     mov rax, VMCS_GUEST_RSP
-    mov rbx, 0x00210000                             ; Dedicated Guest Stack Top (Separate from Host 0x200000)
+    mov rbx, (MEM_Mapping_Digital + 0x000FFFF0)     ; Dedicated Guest Stack inside Guest Physical RAM (20MB+)
     vmwrite rax, rbx
 
-    ; VMCS_GUEST_RIP (0x681E) -> Point this to your Guest payload entry label!
+    mov rax, VMCS_GUEST_RIP
+    mov rbx, Guest_Entry_Point                      ; Entry label of your Guest payload
+    vmwrite rax, rbx
