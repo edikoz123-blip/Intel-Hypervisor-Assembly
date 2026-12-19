@@ -1629,7 +1629,7 @@ setup_host_state:
 
     ;-------------------------------------------------------------------------------------------------------------------------
 
-    mov rax, VMCS_HOST_SYSENTER_ESP
+     mov rax, VMCS_HOST_SYSENTER_ESP
     xor ebx, ebx
     vmwrite rax, rbx
 
@@ -1637,8 +1637,14 @@ setup_host_state:
     xor ebx, ebx
     vmwrite rax, rbx
 
+    ; VMCS_HOST_RSP (0x6C14) -> Keep 0 for Zero-Stack architecture (or point to top of MEM_HOST_LOW_SCRATCH_BASE + 0x28000)
     mov rax, VMCS_HOST_RSP
-    mov rbx, Handler_Hypervisor                         ; Hypervisor Clean Stack Top
+    xor ebx, ebx
+    vmwrite rax, rbx
+
+    ; VMCS_HOST_RIP (0x6C16) -> MUST point to the VM-Exit Handler entry point!
+    mov rax, VMCS_HOST_RIP
+    lea rbx, [abs Handler_Hypervisor]
     vmwrite rax, rbx
 
     ; VMCS_HOST_RIP (0x6C16) -> Point to Handler-Intel.asm Entry Address on file Handler-Intel.asm
