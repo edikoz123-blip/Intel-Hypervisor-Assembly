@@ -46,11 +46,15 @@ ENTRY_CTRL_LOAD_IA32_RTIT_CTL                   EQU (1 << 18)  ; Bit 18 (0x00040
 ENTRY_CTRL_LOAD_CET_STATE                       EQU (1 << 20)  ; Bit 20 (0x00100000): Load Guest CET State (SSP & S_CET) on VM-Entry
 ; Bit 21     - Reserved                 : Must be 0
 ENTRY_CTRL_LOAD_PKRS                            EQU (1 << 22)  ; Bit 22 (0x00400000): Load Guest IA32_PKRS (Supervisor Keys) on VM-Entry
-; Bits 31:23 - Reserved                 : Must be 0
+ENTRY_CTRL_LOAD_FRED                            EQU (1 << 23)  ; Bit 23 (0x00800000): Load Guest IA32_FRED MSRs on VM-Entry
+; Bits 31:24 - Reserved                 : Must be 0
 
 ; --- Pre-Built Configuration Masks ---
-ENTRY_CTRL_BASE_64BIT_MASK                      EQU (ENTRY_CTRL_IA32E_MODE_GUEST | ENTRY_CTRL_LOAD_IA32_EFER | ENTRY_CTRL_LOAD_IA32_PAT)
-ENTRY_CTRL_FULL_HARDENED_MASK                   EQU (ENTRY_CTRL_BASE_64BIT_MASK | ENTRY_CTRL_CONCEAL_VMX_FROM_PT | ENTRY_CTRL_LOAD_CET_STATE | ENTRY_CTRL_LOAD_PKRS)
+ENTRY_CTRL_BASE_64BIT_MASK                      EQU (ENTRY_CTRL_LOAD_DEBUG_CONTROLS | ENTRY_CTRL_IA32E_MODE_GUEST | \
+                                                     ENTRY_CTRL_LOAD_IA32_PAT | ENTRY_CTRL_LOAD_IA32_EFER | \
+                                                     ENTRY_CTRL_CONCEAL_VMX_FROM_PT)
+ENTRY_CTRL_FULL_HARDENED_MASK                   EQU (ENTRY_CTRL_BASE_64BIT_MASK | ENTRY_CTRL_LOAD_CET_STATE | \
+                                                     ENTRY_CTRL_LOAD_PKRS | ENTRY_CTRL_LOAD_FRED)
 
 ;-------------------------------------------------------------------------------------------------------------------------
 ;                               The code starting here for VM-Entry Controls
@@ -74,10 +78,9 @@ setup_vmentry_controls:
     mov rax, VMCS_CTRL_VMENTRY_CONTROLS
     vmwrite rax, rbx
 
-
     xor ebx, ebx
     mov rax, VMCS_CTRL_VMENTRY_MSR_LOAD_COUNT
-    vmwrite rax, rbx
+    vmwrite rax, rbx                                ; 0 = No auto-MSR load entries active yet
 
     mov rax, VMCS_CTRL_VMENTRY_INTERRUPTION_INFO
     vmwrite rax, rbx                                ; Bit 31 = 0 (No pending event injection)
@@ -92,4 +95,5 @@ setup_vmentry_controls:
     ; 2. 64-Bit VM-Entry Control Fields
     ; ==========================================================================
     mov rax, VMCS_CTRL_VMENTRY_MSR_LOAD_ADDR
+    mov rbx, VMCS_ENTRY_MSR_LOAD_ADDR               ; 0x00038200 (Anchored to System Memory Map)
     vmwrite rax, rbx
