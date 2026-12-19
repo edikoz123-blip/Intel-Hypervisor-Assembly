@@ -34,7 +34,6 @@ VMCS_CTRL_VIRTUAL_APIC_ADDR                     EQU 0x00002012 ; Virtual-APIC Pa
 VMCS_CTRL_APIC_ACCESS_ADDR                      EQU 0x00002014 ; APIC-Access Page Address
 VMCS_CTRL_POSTED_INTR_DESC_ADDR                 EQU 0x00002016 ; Posted-Interrupt Descriptor Address
 VMCS_CTRL_VM_FUNCTION_CONTROLS                  EQU 0x00002018 ; VM-Function Controls (Bit 0 = EPTP Switching)
-VMCS_CTRL_EPT_POINTER                           EQU 0x0000201A ; 64-Bit EPT Pointer (EPTP)
 VMCS_CTRL_EOI_EXIT_BITMAP_0                     EQU 0x0000201C ; EOI-Exit Bitmap 0 (Vectors 0..63)
 VMCS_CTRL_EOI_EXIT_BITMAP_1                     EQU 0x0000201E ; EOI-Exit Bitmap 1 (Vectors 64..127)
 VMCS_CTRL_EOI_EXIT_BITMAP_2                     EQU 0x00002020 ; EOI-Exit Bitmap 2 (Vectors 128..191)
@@ -69,7 +68,7 @@ MSR_IA32_VMX_PROCBASED_CTLS2                    EQU 0x0000048B ; Secondary Proce
 MSR_IA32_VMX_PROCBASED_CTLS3                    EQU 0x00000492 ; Tertiary Processor-Based Controls MSR
 
 ; ------------------------------------------------------------------------------
-; 6. Control Bitmasks (Pin-Based, Primary, Secondary)
+; 6. Control Bitmasks (Pin-Based, Primary, Secondary, Tertiary)
 ; ------------------------------------------------------------------------------
 PIN_EXEC_EXTERNAL_INTR_EXITING                  EQU (1 << 0)   ; Exit on External Hardware Interrupts
 PIN_EXEC_NMI_EXITING                            EQU (1 << 3)   ; Exit on Non-Maskable Interrupts (NMI)
@@ -82,14 +81,15 @@ CPU_EXEC_RDPMC_EXITING                          EQU (1 << 11)  ; Exit on Guest R
 CPU_EXEC_RDTSC_EXITING                          EQU (1 << 12)  ; Exit on Guest RDTSC Instruction
 CPU_EXEC_CR3_LOAD_EXITING                       EQU (1 << 15)  ; Exit on Guest MOV to CR3
 CPU_EXEC_CR3_STORE_EXITING                      EQU (1 << 16)  ; Exit on Guest MOV from CR3
+CPU_EXEC_ACTIVATE_TERTIARY_CONTROLS             EQU (1 << 17)  ; Activate Tertiary Processor-Based Controls (Proc3)
 CPU_EXEC_CR8_LOAD_EXITING                       EQU (1 << 19)  ; Exit on Guest MOV to CR8
 CPU_EXEC_CR8_STORE_EXITING                      EQU (1 << 20)  ; Exit on Guest MOV from CR8
 CPU_EXEC_USE_TPR_SHADOW                         EQU (1 << 21)  ; Use Virtual-APIC TPR Shadow
 CPU_EXEC_MOV_DR_EXITING                         EQU (1 << 23)  ; Exit on Guest Debug Register Access (MOV DRx)
 CPU_EXEC_UNCONDITIONAL_IO_EXITING               EQU (1 << 24)  ; Exit on All IN/OUT I/O Port Instructions
 CPU_EXEC_USE_IO_BITMAPS                         EQU (1 << 25)  ; Use I/O Bitmaps A & B (Overrides Unconditional)
-CPU_EXEC_MONITOR_EXITING                        EQU (1 << 29)  ; Exit on Guest MONITOR Instruction
 CPU_EXEC_USE_MSR_BITMAPS                        EQU (1 << 28)  ; Use 4KB MSR Permission Bitmap
+CPU_EXEC_MONITOR_EXITING                        EQU (1 << 29)  ; Exit on Guest MONITOR Instruction
 CPU_EXEC_ACTIVATE_SECONDARY_CONTROLS            EQU (1 << 31)  ; Activate Secondary Processor-Based Controls
 
 CPU_EXEC2_ENABLE_EPT                            EQU (1 << 1)   ; Enable Extended Page Tables (EPT)
@@ -100,11 +100,18 @@ CPU_EXEC2_UNRESTRICTED_GUEST                    EQU (1 << 7)   ; Allow Guest Unp
 CPU_EXEC2_ENABLE_INVPCID                        EQU (1 << 12)  ; Allow Guest INVPCID Instruction
 CPU_EXEC2_ENABLE_VM_FUNCTIONS                   EQU (1 << 13)  ; Enable VMFUNC (EPTP Switching)
 CPU_EXEC2_VMCS_SHADOWING                        EQU (1 << 14)  ; Enable VMCS Shadowing
+CPU_EXEC2_ENABLE_ENCLS_EXITING                  EQU (1 << 15)  ; Exit on Guest SGX ENCLS Instruction (Ring 0)
+CPU_EXEC2_ENABLE_PML                            EQU (1 << 17)  ; Enable Page Modification Logging (PML)
 CPU_EXEC2_EPT_VIOLATION_VE                      EQU (1 << 18)  ; Convert EPT Violations to #VE
 CPU_EXEC2_ENABLE_XSAVES_XRSTORS                 EQU (1 << 20)  ; Allow Guest XSAVES/XRSTORS
 CPU_EXEC2_MODE_BASED_EXEC_CTRL                  EQU (1 << 22)  ; Enable MBEC (Separate User/Kernel Execute in EPT)
+CPU_EXEC2_SPP                                   EQU (1 << 23)  ; Enable Sub-Page Write Permissions (128-Byte EPT)
 CPU_EXEC2_ENABLE_USR_WAIT_PAUSE                 EQU (1 << 26)  ; Allow TPAUSE / UMONITOR / UMWAIT
+CPU_EXEC2_ENABLE_PCONFIG                        EQU (1 << 27)  ; Allow Guest PCONFIG Instruction (MKTME KeyIDs)
+CPU_EXEC2_ENABLE_ENCLV_EXITING                  EQU (1 << 28)  ; Exit on Guest Virtual SGX ENCLV Instruction
 
+CPU_EXEC3_LOADIWKEY_EXITING                     EQU (1 << 0)   ; Exit on Guest Key Locker LOADIWKEY Instruction
+CPU_EXEC3_ENABLE_HLAT                           EQU (1 << 1)   ; Enable Hypervisor-Managed Linear Address Translation (HLAT)
 ;-------------------------------------------------------------------------------------------------------------------------
 ;                               The code starting here for VM-Execution Controls
 ;-------------------------------------------------------------------------------------------------------------------------
@@ -117,17 +124,19 @@ setup_vmexec_controls:
     ; ==========================================================================
     ; 1. 16-Bit VM-Execution Control Fields
     ; ==========================================================================
-    xor ebx, ebx
     mov rax, VMCS_CTRL_VPID
-    vmwrite rax, rbx                                ; VPID = 0 (Disabled for 1st QEMU test)
+    mov rbx, 1                                      ; VPID = 1 (Must be non-zero when ENABLE_VPID is active)
+    vmwrite rax, rbx
 
+    xor ebx, ebx
     mov rax, VMCS_CTRL_POSTED_INTR_NV
     vmwrite rax, rbx                                ; Posted-Interrupt Vector = 0
 
     ; ==========================================================================
     ; 2. 32-Bit VM-Execution Control Fields
     ; ==========================================================================
-    ; --- A. Pin-Based Controls (Adjusted via MSR 0x48D) ---
+    ; --- A. Pin-Based Controls (External Interrupts + NMI Exiting) ---
+    mov rbx, (PIN_EXEC_EXTERNAL_INTR_EXITING | PIN_EXEC_NMI_EXITING)
     mov ecx, MSR_IA32_VMX_TRUE_PINBASED_CTLS
     rdmsr
     or  ebx, eax                                    ; Force mandatory 1-bits
@@ -135,8 +144,11 @@ setup_vmexec_controls:
     mov rax, VMCS_CTRL_PIN_BASED_VM_EXEC
     vmwrite rax, rbx
 
-    ; --- B. Primary Processor-Based Controls (Adjusted via MSR 0x48E) ---
-    mov rbx, CPU_EXEC_ACTIVATE_SECONDARY_CONTROLS   ; Activate Secondary Controls
+    ; --- B. Primary Processor-Based Controls ---
+    mov rbx, (CPU_EXEC_HLT_EXITING | CPU_EXEC_INVLPG_EXITING | CPU_EXEC_MWAIT_EXITING | \
+              CPU_EXEC_RDPMC_EXITING | CPU_EXEC_RDTSC_EXITING | CPU_EXEC_CR3_LOAD_EXITING | \
+              CPU_EXEC_CR3_STORE_EXITING | CPU_EXEC_MOV_DR_EXITING | CPU_EXEC_USE_IO_BITMAPS | \
+              CPU_EXEC_USE_MSR_BITMAPS | CPU_EXEC_MONITOR_EXITING | CPU_EXEC_ACTIVATE_SECONDARY_CONTROLS)
     mov ecx, MSR_IA32_VMX_TRUE_PROCBASED_CTLS
     rdmsr
     or  ebx, eax
@@ -144,8 +156,11 @@ setup_vmexec_controls:
     mov rax, VMCS_CTRL_PROC_BASED_VM_EXEC
     vmwrite rax, rbx
 
-    ; --- C. Secondary Processor-Based Controls (Adjusted via MSR 0x48B) ---
-    mov rbx, (CPU_EXEC2_ENABLE_RDTSCP | CPU_EXEC2_ENABLE_INVPCID)
+    ; --- C. Secondary Processor-Based Controls (EPT, MBEC, VPID, Unrestricted Guest, SGX Trap) ---
+    mov rbx, (CPU_EXEC2_ENABLE_EPT | CPU_EXEC2_DESC_TABLE_EXITING | CPU_EXEC2_ENABLE_RDTSCP | \
+              CPU_EXEC2_ENABLE_VPID | CPU_EXEC2_UNRESTRICTED_GUEST | CPU_EXEC2_ENABLE_INVPCID | \
+              CPU_EXEC2_ENABLE_ENCLS_EXITING | CPU_EXEC2_MODE_BASED_EXEC_CTRL | \
+              CPU_EXEC2_ENABLE_ENCLV_EXITING)
     mov ecx, MSR_IA32_VMX_PROCBASED_CTLS2
     rdmsr
     or  ebx, eax
@@ -153,74 +168,153 @@ setup_vmexec_controls:
     mov rax, VMCS_CTRL_PROC_BASED_VM_EXEC2
     vmwrite rax, rbx
 
-    ; --- D. Exception Bitmap & CR3 Targets (Zeroed for 1st Test) ---
-    xor ebx, ebx
+    ; --- D. Exception Bitmap (Trap #DF=8, #GP=13, #PF=14, #MC=18, #CP=21) ---
+    mov rbx, ((1 << 8) | (1 << 13) | (1 << 14) | (1 << 18) | (1 << 21))
     mov rax, VMCS_CTRL_EXCEPTION_BITMAP
-    vmwrite rax, rbx                                ; 0 = Guest handles its own exceptions
+    vmwrite rax, rbx
 
+    xor ebx, ebx
     mov rax, VMCS_CTRL_PF_ERROR_CODE_MASK
     vmwrite rax, rbx
-
     mov rax, VMCS_CTRL_PF_ERROR_CODE_MATCH
     vmwrite rax, rbx
-
     mov rax, VMCS_CTRL_CR3_TARGET_COUNT
-    vmwrite rax, rbx                                ; 0 = Exit on CR3 load (when enabled)
-
+    vmwrite rax, rbx
     mov rax, VMCS_CTRL_PLE_GAP
     vmwrite rax, rbx
-
     mov rax, VMCS_CTRL_PLE_WINDOW
     vmwrite rax, rbx
 
     ; ==========================================================================
-    ; 3. 64-Bit VM-Execution Control Fields (Zeroed until MSR/EPT Phase)
+    ; 3. 64-Bit VM-Execution Control Fields (Anchored to System Memory Map)
     ; ==========================================================================
     mov rax, VMCS_CTRL_IO_BITMAP_A
+    mov rbx, IO_BITMAP_A_ADDRESS                    ; 0x00030000
     vmwrite rax, rbx
 
     mov rax, VMCS_CTRL_IO_BITMAP_B
+    mov rbx, IO_BITMAP_B_ADDRESS                    ; 0x00034000
     vmwrite rax, rbx
 
     mov rax, VMCS_CTRL_MSR_BITMAP
+    mov rbx, MSR_BITMAP_ADDRESS                     ; 0x0002C000
     vmwrite rax, rbx
 
+    xor ebx, ebx
     mov rax, VMCS_CTRL_EXECUTIVE_VMCS_PTR
     vmwrite rax, rbx
-
     mov rax, VMCS_CTRL_TSC_OFFSET
     vmwrite rax, rbx
 
     mov rax, VMCS_CTRL_VIRTUAL_APIC_ADDR
+    mov rbx, VIRTUAL_APIC_PAGE_ADDRESS              ; 0x00052000
     vmwrite rax, rbx
 
     mov rax, VMCS_CTRL_APIC_ACCESS_ADDR
+    mov rbx, APIC_ACCESS_PAGE_ADDRESS               ; 0x00053000
     vmwrite rax, rbx
 
     mov rax, VMCS_CTRL_POSTED_INTR_DESC_ADDR
+    mov rbx, POSTED_INTERRUPT_DESC_ADDRESS          ; 0x00054000
     vmwrite rax, rbx
 
+    xor ebx, ebx
     mov rax, VMCS_CTRL_VM_FUNCTION_CONTROLS
     vmwrite rax, rbx
 
-    mov rax, VMCS_CTRL_EPT_POINTER
+    ; --- ENCLS Exiting Bitmap (Trap all SGX ENCLS leaves = 0xFFFFFFFFFFFFFFFF) ---
+    mov rax, VMCS_CTRL_ENCLS_EXITING_BITMAP
+    mov rbx, 0xFFFFFFFFFFFFFFFF
     vmwrite rax, rbx
 
     ; ==========================================================================
-    ; 4. Natural-Width VM-Execution Control Fields (CR0/CR4 Masks)
+    ; 4. Natural-Width VM-Execution Control Fields (Lock CR0 & CR4 Security Bits)
     ; ==========================================================================
+    ; Lock CR0: PE (bit 0), WP (Write Protect = bit 16), PG (Paging = bit 31)
+    mov rbx, ((1 << 0) | (1 << 16) | (1 << 31))
     mov rax, VMCS_CTRL_CR0_GUEST_HOST_MASK
     vmwrite rax, rbx
-
-    mov rax, VMCS_CTRL_CR4_GUEST_HOST_MASK
-    vmwrite rax, rbx
-
     mov rax, VMCS_CTRL_CR0_READ_SHADOW
     vmwrite rax, rbx
 
+    ; Lock CR4: UMIP (11), VMXE (13), SMEP (20), SMAP (21), PKS (24) - Masked against FIXED1
+    mov ecx, 0x00000489                             ; IA32_VMX_CR4_FIXED1
+    rdmsr
+    shl rdx, 32
+    or  rax, rdx
+    mov rbx, ((1 << 11) | (1 << 13) | (1 << 20) | (1 << 21) | (1 << 24))
+    and rbx, rax                                    ; Lock only hardware-supported bits
+    mov rax, VMCS_CTRL_CR4_GUEST_HOST_MASK
+    vmwrite rax, rbx
+
+    ; Read Shadow: Guest sees SMEP/SMAP/UMIP as 1, while VMXE (bit 13) is concealed as 0
+    btr rbx, 13
     mov rax, VMCS_CTRL_CR4_READ_SHADOW
     vmwrite rax, rbx
 
+    ; ==========================================================================
+    ; 3. 64-Bit VM-Execution Control Fields (Anchored to System Memory Map)
+    ; ==========================================================================
+    mov rax, VMCS_CTRL_IO_BITMAP_A
+    mov rbx, IO_BITMAP_A_ADDRESS                    ; 0x00030000
+    vmwrite rax, rbx
 
+    mov rax, VMCS_CTRL_IO_BITMAP_B
+    mov rbx, IO_BITMAP_B_ADDRESS                    ; 0x00034000
+    vmwrite rax, rbx
 
-    
+    mov rax, VMCS_CTRL_MSR_BITMAP
+    mov rbx, MSR_BITMAP_ADDRESS                     ; 0x0002C000
+    vmwrite rax, rbx
+
+    xor ebx, ebx
+    mov rax, VMCS_CTRL_EXECUTIVE_VMCS_PTR
+    vmwrite rax, rbx
+    mov rax, VMCS_CTRL_TSC_OFFSET
+    vmwrite rax, rbx
+
+    mov rax, VMCS_CTRL_VIRTUAL_APIC_ADDR
+    mov rbx, VIRTUAL_APIC_PAGE_ADDRESS              ; 0x00052000
+    vmwrite rax, rbx
+
+    mov rax, VMCS_CTRL_APIC_ACCESS_ADDR
+    mov rbx, APIC_ACCESS_PAGE_ADDRESS               ; 0x00053000
+    vmwrite rax, rbx
+
+    mov rax, VMCS_CTRL_POSTED_INTR_DESC_ADDR
+    mov rbx, POSTED_INTERRUPT_DESC_ADDRESS          ; 0x00054000
+    vmwrite rax, rbx
+
+    xor ebx, ebx
+    mov rax, VMCS_CTRL_VM_FUNCTION_CONTROLS
+    vmwrite rax, rbx
+
+    ; --- ENCLS Exiting Bitmap (Trap all SGX ENCLS leaves = 0xFFFFFFFFFFFFFFFF) ---
+    mov rax, VMCS_CTRL_ENCLS_EXITING_BITMAP
+    mov rbx, 0xFFFFFFFFFFFFFFFF
+    vmwrite rax, rbx
+
+    ; ==========================================================================
+    ; 4. Natural-Width VM-Execution Control Fields (Lock CR0 & CR4 Security Bits)
+    ; ==========================================================================
+    ; Lock CR0: PE (bit 0), WP (Write Protect = bit 16), PG (Paging = bit 31)
+    mov rbx, ((1 << 0) | (1 << 16) | (1 << 31))
+    mov rax, VMCS_CTRL_CR0_GUEST_HOST_MASK
+    vmwrite rax, rbx
+    mov rax, VMCS_CTRL_CR0_READ_SHADOW
+    vmwrite rax, rbx
+
+    ; Lock CR4: UMIP (11), VMXE (13), SMEP (20), SMAP (21), PKS (24) - Masked against FIXED1
+    mov ecx, 0x00000489                             ; IA32_VMX_CR4_FIXED1
+    rdmsr
+    shl rdx, 32
+    or  rax, rdx
+    mov rbx, ((1 << 11) | (1 << 13) | (1 << 20) | (1 << 21) | (1 << 24))
+    and rbx, rax                                    ; Lock only hardware-supported bits
+    mov rax, VMCS_CTRL_CR4_GUEST_HOST_MASK
+    vmwrite rax, rbx
+
+    ; Read Shadow: Guest sees SMEP/SMAP/UMIP as 1, while VMXE (bit 13) is concealed as 0
+    btr rbx, 13
+    mov rax, VMCS_CTRL_CR4_READ_SHADOW
+    vmwrite rax, rbx
